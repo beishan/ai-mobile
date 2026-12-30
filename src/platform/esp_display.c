@@ -187,7 +187,7 @@ void esp_display_init(esp_display_t *display) {
         }
     }
     if (display->previous_frame == NULL) {
-        ESP_LOGW(TAG, "automatic dirty-region tracking unavailable: no 48KB frame cache");
+        ESP_LOGW(TAG, "automatic dirty-region tracking unavailable: no previous frame cache");
     }
 }
 
@@ -285,28 +285,7 @@ static void esp_display_controller_delay_ms(void *context, int delay_ms) {
     vTaskDelay(pdMS_TO_TICKS(delay_ms));
 }
 
-int esp_display_present(esp_display_t *display, const gfx_framebuffer_t *fb) {
-    int black = 0;
-    unsigned int black_checksum = 0;
-    if (display == NULL || fb == NULL) {
-        return -1;
-    }
-
-    if (epd_frame_pack(fb, &packed_frame) != 0) {
-        return -1;
-    }
-
-    for (int i = 0; i < EPD_FRAME_BYTES; i++) {
-        unsigned char bw_byte = packed_frame.bw[i];
-        black_checksum = (black_checksum * 33u) ^ bw_byte;
-        for (int bit = 0; bit < 8; bit++) {
-            unsigned char mask = (unsigned char)(0x80u >> bit);
-            if ((bw_byte & mask) == 0) {
-                black++;
-            }
-        }
-    }
-
+static int ensure_controller_ready(esp_display_t *display) {
     if (!display->hardware_ready) {
         ESP_LOGE(TAG, "cannot present frame: display hardware is not ready");
         return -1;
@@ -319,6 +298,24 @@ int esp_display_present(esp_display_t *display, const gfx_framebuffer_t *fb) {
             return -1;
         }
     }
+    return 0;
+}
+
+static int present_packed_full(esp_display_t *display) {
+    int black = 0;
+    unsigned int black_checksum = 0;
+    for (int i = 0; i < EPD_FRAME_BYTES; i++) {
+        unsigned char bw_byte = packed_frame.bw[i];
+        black_checksum = (black_checksum * 33u) ^ bw_byte;
+        for (int bit = 0; bit < 8; bit++) {
+            unsigned char mask = (unsigned char)(0x80u >> bit);
+            if ((bw_byte & mask) == 0) {
+                black++;
+            }
+        }
+    }
+
+    if (ensure_controller_ready(display) != 0) return -1;
     if (epd_controller_present(&display->controller, packed_frame.bw, sizeof(packed_frame.bw)) != 0) {
         ESP_LOGE(TAG, "%s frame transfer or refresh failed", EPD_DRIVER_NAME);
         return -1;
@@ -340,15 +337,70 @@ int esp_display_present(esp_display_t *display, const gfx_framebuffer_t *fb) {
     return 0;
 }
 
+int esp_display_present(esp_display_t *display, const gfx_framebuffer_t *fb) {
+    if (!display || epd_frame_pack(fb, &packed_frame) != 0) return -1;
+    return present_packed_full(display);
+}
+
+/* Automatic diff already packed the entire frame. Explicit partial refresh
+ * packs only its window unless the ghosting budget requires a full frame. */
+static int present_window(esp_display_t *display, const gfx_framebuffer_t *fb,
+                          epd_rect_t native, int already_packed) {
+    epd_rect_t ui;
+    if (epd_native_to_canvas(native, &ui) != 0) return -1;
+#if ESP_EPD_PARTIAL_REFRESH_LIMIT > 0
+    {
+        uint32_t update_area = (uint32_t)ui.width * (uint32_t)ui.height;
+        int refresh_limit = ESP_EPD_PARTIAL_REFRESH_LIMIT;
+        int area_screens = ESP_EPD_PARTIAL_AREA_SCREENS;
+        if (display->energy_saving_level >= 2) {
+            refresh_limit *= 2;
+            area_screens *= 2;
+        }
+        uint32_t area_limit = (uint32_t)GFX_WIDTH * (uint32_t)GFX_HEIGHT *
+                              (uint32_t)area_screens;
+        if (display->partial_since_full >= refresh_limit ||
+            display->partial_area_since_full + update_area >= area_limit) {
+            ESP_LOGI(TAG,
+                     "adaptive partial limit reached: count=%d area=%u/%u; full refresh",
+                     display->partial_since_full,
+                     (unsigned int)display->partial_area_since_full,
+                     (unsigned int)area_limit);
+            return already_packed ? present_packed_full(display) : esp_display_present(display, fb);
+        }
+    }
+#endif
+
+    if (!already_packed && epd_frame_pack_partial(fb, &packed_frame, native.x, native.y,
+                                                  native.width, native.height) != 0) return -1;
+    if (ensure_controller_ready(display) != 0) return -1;
+    if (epd_controller_present_partial(&display->controller, packed_frame.bw,
+                                sizeof(packed_frame.bw), native.x, native.y,
+                                native.width, native.height) != 0) {
+        ESP_LOGE(TAG, "%s partial transfer or refresh failed", EPD_DRIVER_NAME);
+        return -1;
+    }
+
+    display->refresh_count++;
+    display->partial_refresh_count++;
+    display->partial_since_full++;
+    display->partial_area_since_full += (uint32_t)ui.width * (uint32_t)ui.height;
+    if (display->previous_frame != NULL && display->previous_frame_valid) {
+        esp_display_remember_area(display, native.x, native.y,
+                                  native.width, native.height);
+    }
+    ESP_LOGD(TAG,
+             "partial frame %d (partial total=%d, since full=%d/%d): ui=(%d,%d %dx%d) native=(%d,%d %dx%d) bytes=%d",
+             display->refresh_count, display->partial_refresh_count,
+             display->partial_since_full, ESP_EPD_PARTIAL_REFRESH_LIMIT,
+             ui.x, ui.y, ui.width, ui.height,
+             native.x, native.y, native.width, native.height,
+             (native.width / 8) * native.height);
+    return 0;
+}
+
 int esp_display_present_auto(esp_display_t *display, const gfx_framebuffer_t *fb) {
-    int native_x;
-    int native_y;
-    int native_width;
-    int native_height;
-    int ui_x;
-    int ui_y;
-    int ui_width;
-    int ui_height;
+    epd_rect_t native;
     int diff_result;
     uint32_t dirty_area;
     uint32_t full_area;
@@ -367,8 +419,8 @@ int esp_display_present_auto(esp_display_t *display, const gfx_framebuffer_t *fb
 
     previous = (epd_frame_t *)display->previous_frame;
     diff_result = epd_frame_diff_bounds(previous, &packed_frame,
-                                        &native_x, &native_y,
-                                        &native_width, &native_height,
+                                        &native.x, &native.y,
+                                        &native.width, &native.height,
                                         &changed_bytes);
     if (diff_result < 0) {
         return -1;
@@ -378,147 +430,25 @@ int esp_display_present_auto(esp_display_t *display, const gfx_framebuffer_t *fb
         return 0;
     }
 
-    dirty_area = (uint32_t)native_width * (uint32_t)native_height;
+    dirty_area = (uint32_t)native.width * (uint32_t)native.height;
     full_area = (uint32_t)EPD_NATIVE_WIDTH * (uint32_t)EPD_NATIVE_HEIGHT;
     if (dirty_area * 100u >= full_area * ESP_EPD_AUTO_FULL_AREA_PERCENT) {
         ESP_LOGI(TAG,
                  "automatic refresh selected full update: area=%u/%u changed_bytes=%u",
                  (unsigned int)dirty_area, (unsigned int)full_area,
                  (unsigned int)changed_bytes);
-        return esp_display_present(display, fb);
+        return present_packed_full(display);
     }
 
-#if EPD_NATIVE_PORTRAIT
-    ui_x = native_x * GFX_WIDTH / EPD_NATIVE_WIDTH;
-    ui_y = native_y * GFX_HEIGHT / EPD_NATIVE_HEIGHT;
-    ui_width = (native_width * GFX_WIDTH + EPD_NATIVE_WIDTH - 1) / EPD_NATIVE_WIDTH;
-    ui_height = (native_height * GFX_HEIGHT + EPD_NATIVE_HEIGHT - 1) / EPD_NATIVE_HEIGHT;
-#else
-    /* Convert the native 800x480 diff box back to portrait UI coordinates. */
-    ui_x = EPD_NATIVE_HEIGHT - (native_y + native_height);
-    ui_y = native_x;
-    ui_width = native_height;
-    ui_height = native_width;
-#endif
-    ESP_LOGD(TAG,
-             "automatic refresh selected partial update: ui=(%d,%d %dx%d) changed_bytes=%u",
-             ui_x, ui_y, ui_width, ui_height, (unsigned int)changed_bytes);
-    return esp_display_present_partial(display, fb, ui_x, ui_y, ui_width, ui_height);
+    return present_window(display, fb, native, 1);
 }
 
 int esp_display_present_partial(esp_display_t *display, const gfx_framebuffer_t *fb,
                                 int x, int y, int width, int height) {
-    int x_end;
-    int y_end;
-    int native_x;
-    int native_y;
-    int native_width;
-    int native_height;
-    int ui_width;
-    int ui_height;
-
-    if (display == NULL || fb == NULL || width <= 0 || height <= 0) {
-        return -1;
-    }
-
-    /* Clip the dirty rectangle in portrait UI coordinates. */
-    x_end = x + width;
-    y_end = y + height;
-    if (x < 0) x = 0;
-    if (y < 0) y = 0;
-    if (x_end > GFX_WIDTH) x_end = GFX_WIDTH;
-    if (y_end > GFX_HEIGHT) y_end = GFX_HEIGHT;
-    if (x >= x_end || y >= y_end) {
-        return -1;
-    }
-    ui_width = x_end - x;
-    ui_height = y_end - y;
-
-#if ESP_EPD_PARTIAL_REFRESH_LIMIT > 0
-    {
-        uint32_t update_area = (uint32_t)ui_width * (uint32_t)ui_height;
-        int refresh_limit = ESP_EPD_PARTIAL_REFRESH_LIMIT;
-        int area_screens = ESP_EPD_PARTIAL_AREA_SCREENS;
-        if (display->energy_saving_level >= 2) {
-            refresh_limit *= 2;
-            area_screens *= 2;
-        }
-        uint32_t area_limit = (uint32_t)GFX_WIDTH * (uint32_t)GFX_HEIGHT *
-                              (uint32_t)area_screens;
-        if (display->partial_since_full >= refresh_limit ||
-            display->partial_area_since_full + update_area >= area_limit) {
-            ESP_LOGI(TAG,
-                     "adaptive partial limit reached: count=%d area=%u/%u; full refresh",
-                     display->partial_since_full,
-                     (unsigned int)display->partial_area_since_full,
-                     (unsigned int)area_limit);
-            return esp_display_present(display, fb);
-        }
-    }
-#endif
-
-#if EPD_NATIVE_PORTRAIT
-    native_x = x * EPD_NATIVE_WIDTH / GFX_WIDTH;
-    native_y = y * EPD_NATIVE_HEIGHT / GFX_HEIGHT;
-    x_end = (x_end * EPD_NATIVE_WIDTH + GFX_WIDTH - 1) / GFX_WIDTH;
-    y_end = (y_end * EPD_NATIVE_HEIGHT + GFX_HEIGHT - 1) / GFX_HEIGHT;
-    native_width = x_end - native_x;
-    native_height = y_end - native_y;
-#else
-    /* Portrait UI is rotated 180 degrees into SSD1677 native RAM (800x480). */
-    native_x = y;
-    native_y = EPD_NATIVE_HEIGHT - x_end;
-    native_width = y_end - y;
-    native_height = x_end - x;
-#endif
-
-    /* SSD1677 source windows are byte-addressed: expand to whole bytes. */
-    x_end = native_x + native_width;
-    native_x &= ~7;
-    x_end = (x_end + 7) & ~7;
-    if (x_end > EPD_NATIVE_WIDTH) x_end = EPD_NATIVE_WIDTH;
-    native_width = x_end - native_x;
-
-    if (epd_frame_pack_partial(fb, &packed_frame,
-                               native_x, native_y,
-                               native_width, native_height) != 0) {
-        return -1;
-    }
-    if (!display->hardware_ready) {
-        ESP_LOGE(TAG, "cannot present partial frame: display hardware is not ready");
-        return -1;
-    }
-    if (display->controller.sleeping || !display->controller.initialized) {
-        epd_controller_io_t io = display->controller.io;
-        if (esp_display_reset(display) != 0 ||
-            epd_controller_init(&display->controller, &io) != 0) {
-            ESP_LOGE(TAG, "failed to wake %s for partial refresh", EPD_DRIVER_NAME);
-            return -1;
-        }
-    }
-    if (epd_controller_present_partial(&display->controller, packed_frame.bw,
-                                sizeof(packed_frame.bw), native_x, native_y,
-                                native_width, native_height) != 0) {
-        ESP_LOGE(TAG, "%s partial transfer or refresh failed", EPD_DRIVER_NAME);
-        return -1;
-    }
-
-    display->refresh_count++;
-    display->partial_refresh_count++;
-    display->partial_since_full++;
-    display->partial_area_since_full += (uint32_t)ui_width * (uint32_t)ui_height;
-    if (display->previous_frame != NULL && display->previous_frame_valid) {
-        esp_display_remember_area(display, native_x, native_y,
-                                  native_width, native_height);
-    }
-    ESP_LOGD(TAG,
-             "partial frame %d (partial total=%d, since full=%d/%d): ui=(%d,%d %dx%d) native=(%d,%d %dx%d) bytes=%d",
-             display->refresh_count, display->partial_refresh_count,
-             display->partial_since_full, ESP_EPD_PARTIAL_REFRESH_LIMIT,
-             x, y, ui_width, ui_height,
-             native_x, native_y, native_width, native_height,
-             (native_width / 8) * native_height);
-    return 0;
+    epd_rect_t native;
+    if (!display || !fb ||
+        epd_canvas_to_native((epd_rect_t){x, y, width, height}, &native) != 0) return -1;
+    return present_window(display, fb, native, 0);
 }
 
 void esp_display_sleep(esp_display_t *display) {

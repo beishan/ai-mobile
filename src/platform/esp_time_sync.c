@@ -274,8 +274,6 @@ void esp_time_sync_start(void) {
     esp_err_t err;
 
     if (started) return;
-    setenv("TZ", ESP_TIMEZONE, 1);
-    tzset();
     if (esp_time_sync_load_credentials(ssid, sizeof(ssid), password, sizeof(password)) != 0) {
         ESP_LOGW(TAG, "Wi-Fi credentials are empty; open Settings > Wi-Fi to configure NTP");
         return;
@@ -347,23 +345,6 @@ void esp_time_sync_stop(void) {
 
 int esp_time_sync_is_running(void) {
     return started ? 1 : 0;
-}
-
-int esp_time_sync_wait_for_time(int timeout_ms) {
-    int elapsed_ms = 0;
-    if (!started) {
-        return time_is_valid();
-    }
-    while (elapsed_ms < timeout_ms) {
-        if (time_is_valid()) {
-            ESP_LOGI(TAG, "NTP time synchronized: epoch=%lld", (long long)time(NULL));
-            return 1;
-        }
-        vTaskDelay(pdMS_TO_TICKS(200));
-        elapsed_ms += 200;
-    }
-    ESP_LOGW(TAG, "NTP time not ready after %d ms; continuing boot", timeout_ms);
-    return time_is_valid();
 }
 
 int esp_time_sync_is_ready(void) {

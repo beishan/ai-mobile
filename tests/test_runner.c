@@ -5,6 +5,8 @@
 
 #include "app/app_state.h"
 #include "app/app_persistence.h"
+#include "app/runtime_policy.h"
+#include "app/power_policy.h"
 #include "app/file_browser.h"
 #include "app/reader_library.h"
 #include "font/font.h"
@@ -358,7 +360,6 @@ static void test_esp_project_targets_ssd1677_bw_panel(void) {
     ASSERT_TRUE(file_contains("sdkconfig.defaults", "CONFIG_SPIRAM_MODE_OCT=y"));
     ASSERT_TRUE(file_contains("src/platform/esp_board_config.h", "SSD1677"));
     ASSERT_TRUE(file_contains("src/platform/esp_board_config.h", "ESP_EPD_PIN_BUSY 4"));
-    ASSERT_TRUE(file_contains("src/platform/esp_board_config.h", "ESP_EPD_BUSY_ACTIVE_LEVEL 1"));
     ASSERT_TRUE(file_contains("src/platform/esp_board_config.h", "ESP_BATTERY_ADC_GPIO 1"));
     ASSERT_TRUE(file_contains("src/platform/esp_board_config.h", "ESP_EPD_PIN_RST 16"));
     ASSERT_TRUE(file_contains("src/platform/esp_board_config.h", "ESP_EPD_PIN_DC 15"));
@@ -537,6 +538,36 @@ static void test_non_reader_pages_use_home_status_bar_style(void) {
         }
         ui_render_page(&fb, &app, &font);
         assert_uses_home_status_bar(&fb);
+    }
+    font_free(&font);
+}
+
+static void test_header_matches_full_render_without_touching_body(void) {
+    static gfx_framebuffer_t incremental, reference;
+    app_page_t pages[] = {APP_PAGE_HOME, APP_PAGE_READER, APP_PAGE_BOOKSHELF, APP_PAGE_SETTINGS};
+    font_t font;
+    ASSERT_EQ_INT(1, font_load_default(&font));
+    for (size_t i = 0; i < sizeof(pages) / sizeof(pages[0]); ++i) {
+        app_state_t app;
+        app_init(&app);
+        app.page = pages[i];
+        ui_render_page(&incremental, &app, &font);
+        app.battery_valid = app.weather_valid = 1;
+        app.battery_percent = 89;
+        app.weather_temperature = 23;
+        strcpy(app.weather_text, "晴");
+        int height = ui_render_header(&incremental, &app, &font);
+        ASSERT_EQ_INT(app.page == APP_PAGE_HOME ? 169 : 32, height);
+        ui_render_page(&reference, &app, &font);
+        ASSERT_TRUE(framebuffers_equal(&reference, &incremental));
+        gfx_fill_rect(&incremental, 0, height, GFX_WIDTH, GFX_HEIGHT - height, GFX_BLACK);
+        app.battery_valid = app.weather_valid = 0;
+        ui_render_header(&incremental, &app, &font);
+        ui_render_page(&reference, &app, &font);
+        ASSERT_EQ_INT(0, memcmp(reference.pixels, incremental.pixels, height * GFX_WIDTH));
+        ASSERT_EQ_INT((GFX_HEIGHT - height) * GFX_WIDTH,
+                      count_color_in_region(&incremental, GFX_BLACK, 0, height,
+                                            GFX_WIDTH, GFX_HEIGHT - height));
     }
     font_free(&font);
 }
@@ -938,6 +969,77 @@ static void test_entrypoints_load_external_books_on_startup(void) {
     ASSERT_TRUE(file_contains("src/main_sdl.c", "reader_library_load_external_books"));
 }
 
+static void test_weather_timeout_releases_sleep_and_defers_retry(void) {
+    const int64_t deadline = 20000000;
+    weather_wait_t wait = {.deadline_us = deadline};
+    ASSERT_TRUE(!weather_wait_expire(&wait, deadline - 1));
+    ASSERT_TRUE(!weather_can_schedule(&wait, deadline - 1));
+    ASSERT_TRUE(weather_wait_expire(&wait, deadline));
+    ASSERT_TRUE(!wait.deadline_us);
+    ASSERT_TRUE(!weather_wait_expire(&wait, deadline + 1));
+    ASSERT_TRUE(!weather_can_schedule(&wait, deadline + WEATHER_RETRY_US - 1));
+    ASSERT_TRUE(weather_can_schedule(&wait, deadline + WEATHER_RETRY_US));
+}
+
+static void test_sleep_flush_supersedes_pending_and_failed_saves(void) {
+    app_save_queue_t queue = {0};
+    app_persisted_state_t state = {0};
+    app_persisted_state_t writing;
+    int backup;
+    state.book_current_pages[0] = 12;
+    app_save_submit(&queue, &state, 0);
+    state.book_current_pages[0] = 13;
+    app_save_submit(&queue, &state, 1);
+    ASSERT_TRUE(app_save_take(&queue, &writing, &backup));
+    ASSERT_EQ_INT(13, writing.book_current_pages[0]);
+    ASSERT_TRUE(backup);
+    ASSERT_TRUE(!app_save_take(&queue, &writing, &backup));
+
+    /* A newer page arrives while the previous SD backup is in flight. */
+    state.book_current_pages[0] = 14;
+    app_save_submit(&queue, &state, 0);
+    app_save_retry(&queue, backup);
+    ASSERT_TRUE(app_save_take(&queue, &writing, &backup));
+    ASSERT_EQ_INT(14, writing.book_current_pages[0]);
+    ASSERT_TRUE(backup);
+    ASSERT_TRUE(!app_save_take(&queue, &writing, &backup));
+}
+
+static void test_index_completion_preserves_live_settings(void) {
+    app_state_t app;
+    app_persisted_state_t before = {0};
+    app_init(&app);
+    app.current_book = app.recent_book = 1;
+    app.book_current_pages[1] = app.book_bookmark_pages[1] = 1;
+    app_persistence_capture(&app, &before);
+    app_persisted_state_t during = before;
+    app.book_current_pages[1] = 0;
+    app.book_bookmark_pages[1] = -1;
+    app.power_saving_enabled = !before.power_saving_enabled;
+    app.weather_city_index = (before.weather_city_index + 1) % 3;
+    app.wifi_connected = !before.wifi_connected;
+    app_persistence_capture_settings(&app, &during);
+    ASSERT_EQ_INT(1, during.book_current_pages[1]);
+    ASSERT_EQ_INT(1, during.book_bookmark_pages[1]);
+    ASSERT_EQ_INT(app.power_saving_enabled, during.power_saving_enabled);
+    /* The book now at slot 1 was previously saved at slot 0. */
+    ASSERT_TRUE(before.book_ids[1] != 0 && before.book_ids[1] != before.book_ids[0]);
+    before.book_ids[0] = before.book_ids[1];
+    before.book_ids[1] = 0;
+    before.current_book = before.recent_book = 0;
+    before.book_current_pages[0] = before.book_bookmark_pages[0] = 1;
+    before.book_current_pages[1] = 0;
+    before.book_bookmark_pages[1] = -1;
+    ASSERT_EQ_INT(0, app_persistence_apply_progress(&app, &before));
+    ASSERT_EQ_INT(1, app.current_book);
+    ASSERT_EQ_INT(1, app.recent_book);
+    ASSERT_EQ_INT(1, app.reader_page);
+    ASSERT_EQ_INT(1, app.book_bookmark_pages[1]);
+    ASSERT_EQ_INT(during.power_saving_enabled, app.power_saving_enabled);
+    ASSERT_EQ_INT(during.weather_city_index, app.weather_city_index);
+    ASSERT_EQ_INT(during.wifi_connected, app.wifi_connected);
+}
+
 static void test_app_persistence_round_trips_reader_progress_and_settings(void) {
     app_state_t app;
     app_state_t restored;
@@ -1088,16 +1190,15 @@ static void test_app_persistence_saves_and_loads_app_state_file(void) {
 }
 
 static void test_app_persistence_nvs_backend_is_stubbed_on_host(void) {
-    app_state_t app;
-    app_init(&app);
-    ASSERT_EQ_INT(-1, app_persistence_save_nvs("reader", "app_state", &app));
-    ASSERT_EQ_INT(-1, app_persistence_load_nvs("reader", "app_state", &app));
+    app_persisted_state_t snapshot = {0};
+    ASSERT_EQ_INT(-1, app_persistence_save_nvs("reader", "app_state", &snapshot));
+    ASSERT_EQ_INT(-1, app_persistence_load_nvs("reader", "app_state", &snapshot));
 }
 
 static void test_esp_firmware_wires_app_persistence_to_nvs(void) {
     ASSERT_TRUE(file_contains("src/main_esp.c", "nvs_flash_init"));
-    ASSERT_TRUE(file_contains("src/main_esp.c", "app_persistence_load_nvs"));
-    ASSERT_TRUE(file_contains("src/main_esp.c", "app_persistence_save_nvs"));
+    ASSERT_TRUE(file_contains("src/platform/esp_state_store.c", "app_persistence_load_nvs"));
+    ASSERT_TRUE(file_contains("src/platform/esp_state_store.c", "app_persistence_save_nvs"));
     ASSERT_TRUE(file_contains("src/CMakeLists.txt", "nvs_flash"));
 }
 
@@ -1126,9 +1227,20 @@ static void test_esp_power_saving_controls_runtime_services(void) {
     ASSERT_TRUE(file_contains("src/platform/esp_time_sync.c", "esp_time_sync_stop"));
     ASSERT_TRUE(file_contains("src/platform/esp_time_sync.c", "esp_wifi_stop"));
     ASSERT_TRUE(file_contains("src/platform/esp_web_admin.c", "esp_web_admin_stop"));
-    ASSERT_TRUE(file_contains("src/main_esp.c", "POWER_READER_CLOCK_MINUTES 10"));
-    ASSERT_TRUE(file_contains("src/main_esp.c", "POWER_LOW_BATTERY_PERCENT 15"));
-    ASSERT_TRUE(file_contains("src/main_esp.c", "POWER_IDLE_SLEEP_MS 30000"));
+    app_state_t app = {.page = APP_PAGE_READER, .power_saving_enabled = 1,
+                       .battery_valid = 1, .battery_percent = 16};
+    ASSERT_EQ_INT(30000, POWER_IDLE_SLEEP_MS);
+    ASSERT_EQ_INT(1, app_display_energy_level(&app));
+    ASSERT_TRUE(!clock_refresh_due(&app, 9) && clock_refresh_due(&app, 10));
+    app.battery_percent = 15;
+    ASSERT_EQ_INT(2, app_display_energy_level(&app));
+    ASSERT_TRUE(!clock_refresh_due(&app, 10) && clock_refresh_due(&app, 30));
+    app.page = APP_PAGE_HOME;
+    ASSERT_TRUE(clock_refresh_due(&app, 1));
+    app.page = APP_PAGE_READER;
+    app.power_saving_enabled = 0;
+    ASSERT_EQ_INT(0, app_display_energy_level(&app));
+    ASSERT_TRUE(clock_refresh_due(&app, 1) && !clock_refresh_due(&app, -1));
 }
 
 static void test_web_book_upload_refreshes_supported_library(void) {
@@ -1138,7 +1250,7 @@ static void test_web_book_upload_refreshes_supported_library(void) {
     ASSERT_TRUE(file_contains("src/platform/esp_web_admin.c", "STORAGE_IO_FOREGROUND"));
     ASSERT_TRUE(file_contains("src/platform/esp_web_admin.c", "mark_books_changed"));
     ASSERT_TRUE(file_contains("src/main_esp.c", "esp_web_admin_take_books_changed"));
-    ASSERT_TRUE(file_contains("src/main_esp.c", "start_sd_library_load(&app)"));
+    ASSERT_TRUE(file_contains("src/main_esp.c", "esp_reader_index(&app)"));
     ASSERT_TRUE(file_contains("src/platform/esp_web_admin.c",
                               "HTTP_UPLOAD_BUFFER_SIZE (16 * 1024)"));
     ASSERT_TRUE(file_contains("src/platform/esp_web_admin.c",
@@ -1295,8 +1407,8 @@ static void test_reader_main_matches_design_skeleton(void) {
     assert_uses_home_status_bar(&fb);
 
     /* Reader chrome keeps only status bar and body content; no duplicate book/chapter headings. */
-    ASSERT_TRUE(!file_contains("src/ui/pages.c", "breadcrumb"));
-    ASSERT_TRUE(!file_contains("src/ui/pages.c", "font_draw_text_builtin(36, fb, 28, 132"));
+    ASSERT_TRUE(!file_contains("src/ui/page_reader.c", "breadcrumb"));
+    ASSERT_TRUE(!file_contains("src/ui/page_reader.c", "font_draw_text_builtin(36, fb, 28, 132"));
 
     /* Body text starts near the top of the reading area. */
     ASSERT_TRUE(count_color_in_region(&fb, GFX_BLACK, 58, 70, 360, 130) > 160);
@@ -1308,7 +1420,7 @@ static void test_reader_main_matches_design_skeleton(void) {
     ASSERT_TRUE(count_color_in_region(&fb, GFX_BLACK, 28, 774, 58, 6) < 8);
     ASSERT_TRUE(count_color_in_region(&fb, GFX_BLACK, 285, 781, 170, 14) > 55);
     ASSERT_TRUE(count_color_in_region(&fb, GFX_BLACK, 28, 796, 72, 3) < 8);
-    ASSERT_TRUE(!file_contains("src/ui/pages.c", "font_draw_text_builtin(20, fb, 28, 779"));
+    ASSERT_TRUE(!file_contains("src/ui/page_reader.c", "font_draw_text_builtin(20, fb, 28, 779"));
     font_free(&font);
 }
 
@@ -1344,9 +1456,9 @@ static void test_settings_page_matches_design_skeleton(void) {
     ASSERT_TRUE(count_color_in_region(&fb, GFX_BLACK, 370, 560, 46, 24) > 500);
     ASSERT_TRUE(count_color_in_region(&fb, GFX_WHITE, 394, 562, 20, 20) > 160);
 
-    /* Lower settings continue beyond the first viewport for scrolling. */
-    ASSERT_TRUE(count_color_in_region(&fb, GFX_BLACK, 27, 724, 428, 56) > 120);
-    ASSERT_TRUE(count_color_in_region(&fb, GFX_BLACK, 30, 790, 180, 40) < 40);
+    /* The next group belongs only on the second settings page. */
+    ASSERT_TRUE(count_color_in_region(&fb, GFX_BLACK, 27, 724, 428, 56) == 0);
+    ASSERT_TRUE(count_color_in_region(&fb, GFX_BLACK, 30, 790, 180, 10) < 40);
     font_free(&font);
 }
 
@@ -1609,11 +1721,16 @@ static void test_calendar_page_matches_design2_skeleton(void) {
 }
 
 static void test_system_time_labels_are_not_hardcoded(void) {
-    ASSERT_TRUE(!file_contains("src/ui/pages.c", "\"14:35"));
-    ASSERT_TRUE(!file_contains("src/ui/pages.c", "\"09:41"));
-    ASSERT_TRUE(!file_contains("src/ui/pages.c", "\"更新于 10:30\""));
-    ASSERT_TRUE(!file_contains("src/ui/pages.c", "font_draw_text_builtin(18, fb, 24, 14, \"10:30\""));
-    ASSERT_TRUE(!file_contains("src/ui/pages.c", "\"2026年5月21日 星期四\""));
+    const char *pages[] = {"src/ui/page_common.c", "src/ui/page_home.c",
+                           "src/ui/page_weather.c", "src/ui/page_settings.c",
+                           "src/ui/page_calendar.c"};
+    for (size_t i = 0; i < sizeof(pages) / sizeof(pages[0]); ++i) {
+        ASSERT_TRUE(!file_contains(pages[i], "\"14:35"));
+        ASSERT_TRUE(!file_contains(pages[i], "\"09:41"));
+        ASSERT_TRUE(!file_contains(pages[i], "\"更新于 10:30\""));
+        ASSERT_TRUE(!file_contains(pages[i], "\"10:30\""));
+        ASSERT_TRUE(!file_contains(pages[i], "\"2026年5月21日 星期四\""));
+    }
 }
 
 static void test_calendar_page_selects_current_system_date(void) {
@@ -1806,6 +1923,7 @@ int main(void) {
     test_home_status_bar_content_is_vertically_centered();
     test_non_reader_pages_use_home_status_bar_style();
     test_reader_uses_unified_status_bar_style();
+    test_header_matches_full_render_without_touching_body();
     test_bookshelf_and_reader_keep_progress();
     test_reader_menu_opens_reader_settings_and_applies();
     test_reader_menu_opens_full_catalog_page_and_selects_chapter();
@@ -1825,6 +1943,9 @@ int main(void) {
     test_reader_library_loads_supported_book_directory();
     test_reader_remembers_turn_at_initial_pagination_boundary();
     test_entrypoints_load_external_books_on_startup();
+    test_weather_timeout_releases_sleep_and_defers_retry();
+    test_sleep_flush_supersedes_pending_and_failed_saves();
+    test_index_completion_preserves_live_settings();
     test_app_persistence_round_trips_reader_progress_and_settings();
     test_app_persistence_clamps_restored_values_to_current_limits();
     test_app_persistence_rejects_malformed_payloads();

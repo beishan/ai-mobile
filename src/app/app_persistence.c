@@ -78,6 +78,7 @@ void app_persistence_capture(const app_state_t *app, app_persisted_state_t *snap
     }
 
     snapshot->version = APP_PERSISTENCE_VERSION;
+    app_persistence_capture_settings(app, snapshot);
     snapshot->current_book = app->current_book;
     snapshot->recent_book = app->recent_book;
     for (int i = 0; i < APP_BOOK_COUNT; i++) {
@@ -85,6 +86,10 @@ void app_persistence_capture(const app_state_t *app, app_persisted_state_t *snap
         snapshot->book_current_pages[i] = app->book_current_pages[i];
         snapshot->book_bookmark_pages[i] = app->book_bookmark_pages[i];
     }
+}
+
+void app_persistence_capture_settings(const app_state_t *app, app_persisted_state_t *snapshot) {
+    if (app == NULL || snapshot == NULL) return;
     snapshot->reader_font_index = app->reader_font_index;
     snapshot->system_font_index = app->system_font_index;
     snprintf(snapshot->system_font_name, sizeof(snapshot->system_font_name), "%s",
@@ -130,6 +135,13 @@ int app_persistence_apply(app_state_t *app, const app_persisted_state_t *snapsho
     app->bookshelf_layout = clamp_int(snapshot->bookshelf_layout, 0, 1);
     app->bluetooth_enabled = normalize_bool(snapshot->bluetooth_enabled);
     app->dictionary_enabled = normalize_bool(snapshot->dictionary_enabled);
+    return app_persistence_apply_progress(app, snapshot);
+}
+
+int app_persistence_apply_progress(app_state_t *app, const app_persisted_state_t *snapshot) {
+    if (app == NULL || snapshot == NULL || snapshot->version != APP_PERSISTENCE_VERSION) {
+        return -1;
+    }
     app_sync_reader_library(app);
     for (int i = 0; i < APP_BOOK_COUNT; i++) {
         int saved = -1;
@@ -527,17 +539,15 @@ int app_persistence_load_app_file(const char *path, app_state_t *app) {
 }
 
 #ifdef ESP_PLATFORM
-int app_persistence_save_nvs(const char *namespace_name, const char *key, const app_state_t *app) {
-    app_persisted_state_t snapshot;
+int app_persistence_save_nvs(const char *namespace_name, const char *key, const app_persisted_state_t *snapshot) {
     char encoded[APP_PERSISTENCE_TEXT_MAX];
     nvs_handle_t handle;
     esp_err_t err;
-    if (namespace_name == NULL || key == NULL || app == NULL) {
+    if (namespace_name == NULL || key == NULL || snapshot == NULL) {
         return -1;
     }
 
-    app_persistence_capture(app, &snapshot);
-    if (app_persistence_encode(&snapshot, encoded, sizeof(encoded)) != 0) {
+    if (app_persistence_encode(snapshot, encoded, sizeof(encoded)) != 0) {
         return -1;
     }
 
@@ -553,13 +563,12 @@ int app_persistence_save_nvs(const char *namespace_name, const char *key, const 
     return err == ESP_OK ? 0 : -1;
 }
 
-int app_persistence_load_nvs(const char *namespace_name, const char *key, app_state_t *app) {
+int app_persistence_load_nvs(const char *namespace_name, const char *key, app_persisted_state_t *snapshot) {
     char encoded[APP_PERSISTENCE_TEXT_MAX];
-    app_persisted_state_t snapshot;
     nvs_handle_t handle;
     size_t required = sizeof(encoded);
     esp_err_t err;
-    if (namespace_name == NULL || key == NULL || app == NULL) {
+    if (namespace_name == NULL || key == NULL || snapshot == NULL) {
         return -1;
     }
 
@@ -572,23 +581,20 @@ int app_persistence_load_nvs(const char *namespace_name, const char *key, app_st
     if (err != ESP_OK || required > sizeof(encoded)) {
         return -1;
     }
-    if (app_persistence_decode(encoded, &snapshot) != 0) {
-        return -1;
-    }
-    return app_persistence_apply(app, &snapshot);
+    return app_persistence_decode(encoded, snapshot);
 }
 #else
-int app_persistence_save_nvs(const char *namespace_name, const char *key, const app_state_t *app) {
+int app_persistence_save_nvs(const char *namespace_name, const char *key, const app_persisted_state_t *snapshot) {
     (void)namespace_name;
     (void)key;
-    (void)app;
+    (void)snapshot;
     return -1;
 }
 
-int app_persistence_load_nvs(const char *namespace_name, const char *key, app_state_t *app) {
+int app_persistence_load_nvs(const char *namespace_name, const char *key, app_persisted_state_t *snapshot) {
     (void)namespace_name;
     (void)key;
-    (void)app;
+    (void)snapshot;
     return -1;
 }
 #endif

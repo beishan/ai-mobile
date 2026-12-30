@@ -59,11 +59,6 @@ static int set_partial_ram_area(ssd1677_t *controller, int x, int y, int width, 
     int x_end;
     int y_end;
 
-    if (x < 0 || y < 0 || width <= 0 || height <= 0 ||
-        x + width > SSD1677_PANEL_WIDTH || y + height > SSD1677_PANEL_HEIGHT ||
-        (x & 7) != 0 || (width & 7) != 0) {
-        return -1;
-    }
 
     x_end = x + width - 1;
     reversed_y = SSD1677_PANEL_HEIGHT - y - height;
@@ -174,9 +169,7 @@ int ssd1677_present_partial(ssd1677_t *controller, const uint8_t *frame, size_t 
 
     if (controller == NULL || !controller->initialized || controller->sleeping ||
         frame == NULL || length != SSD1677_FRAME_BYTES ||
-        x < 0 || y < 0 || width <= 0 || height <= 0 ||
-        x + width > SSD1677_PANEL_WIDTH || y + height > SSD1677_PANEL_HEIGHT ||
-        (x & 7) != 0 || (width & 7) != 0) {
+        !epd_window_valid(x, y, width, height, SSD1677_PANEL_WIDTH, SSD1677_PANEL_HEIGHT)) {
         return -1;
     }
 

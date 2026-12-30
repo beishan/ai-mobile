@@ -1,14 +1,11 @@
+#include "ui/page_internal.h"
 #include "ui/page_simple.h"
 
 #include <stdio.h>
 
-#define PAGE_MARGIN_X 24
-#define CONTENT_WIDTH (GFX_WIDTH - 2 * PAGE_MARGIN_X)
-#define BODY_TOP 40
 
 void ui_render_english_page(gfx_framebuffer_t *fb, const app_state_t *app,
-                            const font_t *font,
-                            ui_page_title_renderer_t render_title) {
+                            const font_t *font) {
     const font_face_t *normal = font_get_face(FONT_SIZE_22);
     const font_face_t *small = font_get_face(FONT_SIZE_18);
     const font_face_t *big = font_get_face(FONT_SIZE_24);
@@ -16,14 +13,12 @@ void ui_render_english_page(gfx_framebuffer_t *fb, const app_state_t *app,
     const char *sounds[] = {"/sound/", "/kindl/", "/peiper/"};
     const char *meanings[] = {"释义 机缘巧合", "释义 电子阅读器", "释义 纸张"};
     const char *examples[] = {"例句 A happy discovery.", "例句 Read on Kindle.", "例句 Turn the paper."};
-    char progress[24];
     char stats[48];
 
-    if (fb == NULL || app == NULL || font == NULL || render_title == NULL) {
+    if (fb == NULL || app == NULL || font == NULL) {
         return;
     }
-    snprintf(progress, sizeof(progress), "%d/3", app->english_word + 1);
-    render_title(fb, font, "英语学习", progress);
+    ui_draw_status_bar(fb, app, font);
 
     {
         int card_y = BODY_TOP + 20;
@@ -76,16 +71,15 @@ void ui_render_english_page(gfx_framebuffer_t *fb, const app_state_t *app,
     }
 }
 
-void ui_render_about_page(gfx_framebuffer_t *fb, const font_t *font,
-                          ui_page_title_renderer_t render_title) {
+void ui_render_about_page(gfx_framebuffer_t *fb, const app_state_t *app, const font_t *font) {
     const font_face_t *title = font_get_face(FONT_SIZE_24);
     const font_face_t *normal = font_get_face(FONT_SIZE_20);
     const font_face_t *small = font_get_face(FONT_SIZE_18);
 
-    if (fb == NULL || font == NULL || render_title == NULL) {
+    if (fb == NULL || app == NULL || font == NULL) {
         return;
     }
-    render_title(fb, font, "关于", "");
+    ui_draw_status_bar(fb, app, font);
     font_draw_text_aligned(title, fb, PAGE_MARGIN_X, BODY_TOP + 40,
                            CONTENT_WIDTH, "ESP32 墨水屏阅读器",
                            FONT_ALIGN_CENTER, GFX_BLACK);

@@ -25,11 +25,6 @@ static int set_window(il0324_t *c, int x, int y, int width, int height) {
     uint8_t window[7];
     int x_end;
     int y_end;
-    if (x < 0 || y < 0 || width <= 0 || height <= 0 ||
-        x + width > IL0324_PANEL_WIDTH || y + height > IL0324_PANEL_HEIGHT ||
-        (x & 7) != 0 || (width & 7) != 0) {
-        return -1;
-    }
     x_end = x + width - 1;
     y_end = y + height - 1;
     window[0] = (uint8_t)x;
@@ -110,6 +105,7 @@ int il0324_present_partial(il0324_t *c, const uint8_t *frame, size_t length,
      * retained for reliability on uncharacterized HINK production lots. */
     if (c == NULL || !c->initialized || c->sleeping || frame == NULL ||
         length != IL0324_FRAME_BYTES) return -1;
+    if (!epd_window_valid(x, y, width, height, IL0324_PANEL_WIDTH, IL0324_PANEL_HEIGHT)) return -1;
     if (write_area(c, 0x13, frame, x, y, width, height) != 0 ||
         command(c, 0x12) != 0 || wait_busy(c) != 0) return -1;
     return 0;

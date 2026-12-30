@@ -1,20 +1,13 @@
 #ifndef SSD1677_H
 #define SSD1677_H
 
-#include <stddef.h>
-#include <stdint.h>
+#include "platform/epd_io.h"
 
 #define SSD1677_PANEL_WIDTH 800
 #define SSD1677_PANEL_HEIGHT 480
 #define SSD1677_FRAME_BYTES ((SSD1677_PANEL_WIDTH * SSD1677_PANEL_HEIGHT) / 8)
 
-typedef struct {
-    void *context;
-    int (*write_command)(void *context, uint8_t command);
-    int (*write_data)(void *context, const uint8_t *data, size_t length);
-    int (*wait_busy)(void *context, int timeout_ms);
-    void (*delay_ms)(void *context, int delay_ms);
-} ssd1677_io_t;
+typedef epd_io_t ssd1677_io_t;
 
 typedef struct {
     ssd1677_io_t io;

@@ -1,3 +1,4 @@
+#include "app/reader_metrics.h"
 #include "app/app_state.h"
 #include "app/file_browser.h"
 #include "app/reader_library.h"
@@ -90,21 +91,9 @@ static void record_english_answer(app_state_t *app, int known) {
 }
 
 static int configure_reader_layout(const app_state_t *app) {
-    static const int sizes[] = {16, 18, 20, 22, 24};
-    static const int spacing[] = {2, 5, 8, 14};
-    static const int margins[] = {20, 28, 36, 48};
-    int size_index = app->font_size_index;
-    int spacing_index = app->line_spacing_index;
-    int margin_index = app->reader_margin_index;
-    const font_face_t *face;
-    if (size_index < 0 || size_index >= 5) size_index = 2;
-    if (spacing_index < 0 || spacing_index >= 4) spacing_index = 2;
-    if (margin_index < 0 || margin_index >= 4) margin_index = 1;
-    face = font_get_face((font_size_t)sizes[size_index]);
+    reader_metrics_t metrics = reader_metrics(app);
     return reader_library_configure_layout_for_book(
-        sizes[size_index], app->reader_font_index,
-        GFX_WIDTH - margins[margin_index] * 2, 690,
-        face->size + spacing[spacing_index] + 12,
+        metrics.size, app->reader_font_index, metrics.width, metrics.height, metrics.line_height,
         app->reader_indent_enabled, app->reader_bold_enabled,
         app->current_book);
 }

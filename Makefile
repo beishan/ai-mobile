@@ -3,33 +3,65 @@ CFLAGS ?= -std=c11 -Wall -Wextra -Werror -pedantic -I src -I assets
 SDL_CFLAGS := $(shell sdl2-config --cflags)
 SDL_LIBS := $(shell sdl2-config --libs)
 
+HINK_BIN := out/test_hink
 TEST_BIN := tests/test_runner
-TEST_SRCS := tests/test_runner.c src/gfx/gfx.c src/platform/epd_frame.c src/platform/ssd1677.c src/platform/input_debounce.c src/platform/storage_io.c src/platform/sim_display.c src/platform/sdl_display.c src/platform/esp_time_sync_host.c src/app/app_state.c src/app/app_page_names.c src/app/app_persistence.c src/app/file_browser.c src/app/reader_library.c src/app/reader_library_path.c src/app/epub_reader.c src/ui/pages.c src/ui/page_simple.c src/ui/page_layout.c src/ui/icons.c src/font/font.c src/font/font_metadata.c
-SIM_SRCS := src/main.c src/gfx/gfx.c src/platform/input_debounce.c src/platform/storage_io.c src/platform/sim_display.c src/platform/esp_time_sync_host.c src/app/app_state.c src/app/app_page_names.c src/app/app_persistence.c src/app/file_browser.c src/app/reader_library.c src/app/reader_library_path.c src/app/epub_reader.c src/ui/pages.c src/ui/page_simple.c src/ui/page_layout.c src/ui/icons.c src/font/font.c src/font/font_metadata.c
-SDL_SIM_SRCS := src/main_sdl.c src/gfx/gfx.c src/platform/input_debounce.c src/platform/storage_io.c src/platform/sdl_display.c src/platform/esp_time_sync_host.c src/app/app_state.c src/app/app_page_names.c src/app/app_persistence.c src/app/file_browser.c src/app/reader_library.c src/app/reader_library_path.c src/app/epub_reader.c src/ui/pages.c src/ui/page_simple.c src/ui/page_layout.c src/ui/icons.c src/font/font.c src/font/font_metadata.c
+UI_SRCS := src/ui/pages.c src/ui/page_simple.c src/ui/page_layout.c src/ui/icons.c \
+           src/ui/page_common.c src/ui/page_home.c src/ui/page_library.c src/ui/page_reader.c \
+           src/ui/page_weather.c src/ui/page_calendar.c src/ui/page_settings.c src/ui/page_wifi.c
+COMMON_SRCS := src/gfx/gfx.c src/platform/epd_frame.c src/platform/input_debounce.c src/platform/storage_io.c \
+               src/platform/esp_time_sync_host.c src/app/app_state.c src/app/app_page_names.c \
+               src/app/app_persistence.c src/app/file_browser.c src/app/reader_library.c \
+               src/app/reader_library_path.c src/app/epub_reader.c src/font/font.c \
+               src/font/font_metadata.c $(UI_SRCS)
+COMMON_HEADERS := $(wildcard src/app/*.h src/ui/*.h src/gfx/*.h src/font/*.h src/platform/*.h)
+TEST_SRCS := tests/test_runner.c src/platform/ssd1677.c \
+             src/platform/sim_display.c src/platform/sdl_display.c $(COMMON_SRCS)
+SIM_SRCS := src/main.c src/platform/sim_display.c $(COMMON_SRCS)
+SDL_SIM_SRCS := src/main_sdl.c src/platform/sdl_display.c $(COMMON_SRCS)
 
 # External font test
-EXT_FONT_TEST_BIN := tests/test_external_font
+EXT_FONT_TEST_BIN := out/test_external_font
 EXT_FONT_TEST_SRCS := tests/test_external_font.c src/gfx/gfx.c src/platform/storage_io.c src/platform/sim_display.c src/font/font.c src/font/font_metadata.c
 
-.PHONY: test clean test-external-font
+.PHONY: test clean test-external-font test-panels
 
-test: $(TEST_BIN)
+test: test-panels $(TEST_BIN)
 	./$(TEST_BIN)
+
+PANEL_TEST_SRCS := tests/test_panel_config.c src/platform/epd_frame.c src/gfx/gfx.c
+HINK_FLAGS := -DEPD_PANEL_MODEL=EPD_PANEL_HINK_E037A03_A1
+test-panels: $(HINK_BIN) out/test_ssd1677_panel out/test_hink_panel
+	./out/test_ssd1677_panel
+	./out/test_hink_panel
+	./$(HINK_BIN)
+
+out/test_ssd1677_panel: $(PANEL_TEST_SRCS) src/platform/ssd1677.c $(COMMON_HEADERS)
+	mkdir -p out
+	$(CC) $(CFLAGS) $(PANEL_TEST_SRCS) src/platform/ssd1677.c -o $@
+
+out/test_hink_panel: $(PANEL_TEST_SRCS) src/platform/il0324.c $(COMMON_HEADERS)
+	mkdir -p out
+	$(CC) $(CFLAGS) -DTEST_HINK $(HINK_FLAGS) $(PANEL_TEST_SRCS) src/platform/il0324.c -o $@
+
+HINK_SRCS := tests/test_hink.c $(COMMON_SRCS)
+$(HINK_BIN): $(HINK_SRCS) $(COMMON_HEADERS)
+	mkdir -p out
+	$(CC) $(CFLAGS) $(HINK_FLAGS) $(HINK_SRCS) -lz -o $@
 
 test-external-font: $(EXT_FONT_TEST_BIN)
 	./$(EXT_FONT_TEST_BIN)
 
-reader_sim: $(SIM_SRCS)
+reader_sim: $(SIM_SRCS) $(COMMON_HEADERS)
 	$(CC) $(CFLAGS) $(SIM_SRCS) -lz -o reader_sim
 
-reader_sim_sdl: $(SDL_SIM_SRCS)
+reader_sim_sdl: $(SDL_SIM_SRCS) $(COMMON_HEADERS)
 	$(CC) $(CFLAGS) $(SDL_CFLAGS) $(SDL_SIM_SRCS) $(SDL_LIBS) -lz -o reader_sim_sdl
 
-$(TEST_BIN): $(TEST_SRCS)
+$(TEST_BIN): $(TEST_SRCS) $(COMMON_HEADERS)
 	$(CC) $(CFLAGS) $(SDL_CFLAGS) $(TEST_SRCS) $(SDL_LIBS) -lz -o $(TEST_BIN)
 
 $(EXT_FONT_TEST_BIN): $(EXT_FONT_TEST_SRCS)
+	mkdir -p out
 	$(CC) $(CFLAGS) $(EXT_FONT_TEST_SRCS) -o $(EXT_FONT_TEST_BIN)
 
 clean:

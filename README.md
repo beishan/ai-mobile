@@ -23,7 +23,13 @@ make reader_sim_sdl
 
 ```bash
 make test
+make test-external-font
 ```
+
+Use `make test-panels` to run just the display tests. It compiles the same
+window and controller tests for both panels and checks HINK text rendering.
+The tests use a simulated SPI bus. Electrical timing, contrast and ghosting
+still require the corresponding physical panel.
 
 ## Run
 
@@ -80,8 +86,11 @@ Build the HINK-E037A03-A1 firmware:
 pio run -e esp32-n16r8-hink-e037a03-a1
 ```
 
-The HINK target keeps the 480 x 800 logical UI and scales its 1bpp output to
-the native 240 x 416 portrait panel. Its physical frame is 12,480 bytes and
+The HINK target lays out reader text on its native 240 x 416 grid. Built-in
+text sizes are 12, 14, 16, 18 and 20 pixels. External families use the nearest
+available bitmap size and pagination accounts for its glyph height. The other
+UI elements use the shared 480 x 800 canvas with half-coverage sampling.
+Its physical frame is 12,480 bytes and
 BUSY is active-low. Use the same GPIO-level SPI signals listed below when the
 panel is connected through a compatible 24-pin EPD power/adapter circuit.
 Do not plug the bare HINK FPC into the existing SSD1677 PCB until its FPC pinout
@@ -100,17 +109,26 @@ Monitor serial logs:
 pio device monitor -e esp32-n16r8
 ```
 
-Hardware status:
+### Firmware modules
+
+- `src/main_esp.c` coordinates startup, user input, task results and display updates.
+- `src/platform/esp_state_store.c` owns NVS/SD snapshots, background writes and synchronous flushes.
+- `src/platform/esp_reader_tasks.c` starts indexing, pagination and prefetch workers.
+- `src/platform/esp_device_services.c` manages network sessions, weather, clock and battery updates. The main loop handles the requested header or page refresh.
+- `src/ui/pages.c` dispatches to the individual `page_*.c` renderers. Shared drawing helpers and status bars live in `page_common.c`.
+
+### Hardware status
 
 - `src/platform/epd_panel.h` selects panel geometry, controller family, frame size, and BUSY polarity at compile time.
 - `src/platform/esp_board_config.h` centralizes the shared SPI wiring and timing constants.
-- `src/platform/epd_frame.c` packs the shared framebuffer into the selected panel's black/white 1bpp plane.
+- `src/platform/epd_frame.c` converts between UI and native rectangles, aligns partial windows to bytes, and packs full or partial 1bpp frames. Automatic updates reuse the packed frame used for comparison.
+- `src/platform/epd_controller.h` selects the driver. Both controllers use the command, data, BUSY and delay callbacks defined in `epd_io.h`.
 - `src/platform/ssd1677.c` implements SSD1677 reset-time setup, RAM addressing, full-frame transfer, refresh, BUSY synchronization, power-off, and deep sleep.
 - `src/platform/il0324.c` implements the HINK 240 x 416 UC8171/IL0324 command sequence, full/partial transfer, refresh, and sleep.
 - `src/platform/esp_display.c` connects the selected controller to ESP-IDF GPIO/SPI.
 - `src/platform/esp_input.c` scans BACK/POWER/UP/HOME/DOWN in a dedicated 20ms FreeRTOS task, applies 40ms debounce, and queues events while E-Ink refresh blocks the UI loop.
 - `src/platform/esp_sd.c` mounts a FAT-formatted SPI SD card at `/sdcard`; startup indexes alphabetically sorted `.txt` and `.epub` files from `/sdcard/books`.
-- POWER long press is detected after 1200ms, synchronously saves reading state, sleeps the SSD1677, stops Wi-Fi/Web services, and enters GPIO-wakeable light sleep.
+- POWER long press is detected after 1200ms, synchronously saves reading state, sleeps the active panel, stops Wi-Fi/Web services, and enters GPIO-wakeable light sleep.
 - `src/app/reader_library.c` indexes SD TXT and EPUB files used by the bookshelf and reader. EPUB package metadata and spine-ordered XHTML are extracted into a hidden SD cache, then the shared paginator keeps page offsets (up to 2,048 reader pages per book).
 - `src/app/app_persistence.c` captures durable app state into a versioned text payload, with simulator file save/load wired through `out/app_state.txt` and ESP32 NVS save/load wired through the `reader/app_state` key.
 - The desktop simulators load TXT and EPUB files from `assets/books/realbook`; no built-in book-text fallback is provided.
@@ -120,7 +138,9 @@ Hardware status:
 - Partial refreshes are counted globally by the display driver. A full refresh clears ghosting after either 24 consecutive partial updates or roughly 12 screenfuls of cumulative updated area. Reader pages therefore normally remain partial for about 12 page turns; adjust `ESP_EPD_PARTIAL_REFRESH_LIMIT` or `ESP_EPD_PARTIAL_AREA_SCREENS` in `esp_board_config.h` if the panel needs a different interval.
 - TXT/EPUB pagination follows the selected font size/family, line spacing, margins, indentation, and bold width. Chapter-like lines are indexed for catalog navigation, progress/bookmarks are matched by stable book IDs instead of shelf position, and files exceeding 2,048 laid-out pages show an explicit truncation warning.
 - Opening a newly indexed book exposes its first 16 pages immediately and continues full-book pagination on the other CPU core. Rendering a page synchronously caches the next ready page, and background progress never triggers an E-Ink refresh by itself, so page turns within the ready range remain responsive.
-- Wi-Fi + NTP time sync is ready. Open Settings and press HOME to edit SSID/password on the device. With battery saving enabled, Wi-Fi turns off after boot-time sync/weather work and is restarted only for Wi-Fi settings, manual sync, or scheduled weather; the Web admin follows the same lifecycle.
+- The home screen is displayed before Wi-Fi starts. The station starts NTP when it receives an IP address. Weather requests wait for a valid clock within the network window. Clock, battery and weather updates redraw the header and home info card unless the page body also changes.
+- Serial logs report `first frame` (from entry to `app_main`), `input loop ready`, and `page turn` (from input dispatch to display completion, per successful same-book button batch). Memory samples show free bytes and the minimum free bytes for internal RAM and PSRAM at the first frame, library completion, first turn and every 20 turns.
+- Open Settings and press HOME to edit SSID/password on the device. With battery saving enabled, Wi-Fi turns off after boot-time sync/weather work and is restarted only for Wi-Fi settings, manual sync, or scheduled weather; the Web admin follows the same lifecycle.
 - Battery saving enables 40–160MHz dynamic frequency scaling and automatic tickless light sleep. After 30 seconds without input and once background work is idle, the device enters GPIO-wakeable light sleep with a 10-minute maintenance wake. Non-interactive reader status clocks update every 10 minutes, or every 30 minutes below 15% battery; automatic weather refresh is disabled below 15%.
 
 Current E-Ink wiring:

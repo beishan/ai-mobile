@@ -72,7 +72,7 @@ while the other device is using the shared bus.
 ## Current Firmware Status
 
 - `app_main` renders the shared UI into the 480 x 800 framebuffer.
-- To enable automatic time, open Settings and press HOME to enter the Wi-Fi configuration page. Select SSID or password with UP/DOWN, press HOME to edit, use UP/DOWN to choose each character, HOME to add it, POWER to delete, and BACK to finish that field. Select “保存并重启校时” to persist the credentials in NVS and reboot. The firmware queries `ntp.aliyun.com`, applies `CST-8`, and continues offline if NTP is not ready within 12 seconds. ESP32-S3 has no battery-backed RTC, so it must synchronize again after a power loss.
+- To enable automatic time, open Settings and press HOME to enter the Wi-Fi configuration page. Select SSID or password with UP/DOWN, press HOME to edit, use UP/DOWN to choose each character, HOME to add it, POWER to delete, and BACK to finish that field. Select “保存并重启校时” to persist the credentials in NVS and reboot. The home screen appears before networking starts. The clock shows `--:--` until time is available. After Wi-Fi connects, the device queries `ntp.aliyun.com` in the background and displays local time in `CST-8`. ESP32-S3 has no battery-backed RTC, so it must synchronize again after a power loss.
 - The home page includes a file-browser entry. UP/DOWN selects an item, HOME enters a directory or opens a TXT file, and BACK returns to the parent directory or home page.
 - `esp_sd` initializes the shared SPI bus and mounts the card before the first E-Ink transaction; `esp_display` then attaches the SSD1677 device to the same bus.
 - `esp_display` provides reset, busy wait, command send, and data send primitives.

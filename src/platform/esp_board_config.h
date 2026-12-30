@@ -87,7 +87,6 @@
 #define ESP_WIFI_PASSWORD ""            /* 例如："your-password" */
 #define ESP_NTP_SERVER "ntp.aliyun.com"
 #define ESP_TIMEZONE "CST-8"
-#define ESP_NTP_BOOT_TIMEOUT_MS 12000   /* 开机最多等待 12 秒，超时后继续离线启动 */
 
 /* ----------------------------------------------------------------
  * 模块四：物理按键

@@ -35,6 +35,9 @@ typedef struct {
 } app_persisted_state_t;
 
 void app_persistence_capture(const app_state_t *app, app_persisted_state_t *snapshot);
+/* While indexing, update settings without reading the changing book slots. */
+void app_persistence_capture_settings(const app_state_t *app, app_persisted_state_t *snapshot);
+int app_persistence_apply_progress(app_state_t *app, const app_persisted_state_t *snapshot);
 int app_persistence_apply(app_state_t *app, const app_persisted_state_t *snapshot);
 int app_persistence_encode(const app_persisted_state_t *snapshot, char *buffer, size_t buffer_size);
 int app_persistence_decode(const char *buffer, app_persisted_state_t *snapshot);
@@ -42,7 +45,7 @@ int app_persistence_save_file(const char *path, const app_persisted_state_t *sna
 int app_persistence_load_file(const char *path, app_persisted_state_t *snapshot);
 int app_persistence_save_app_file(const char *path, const app_state_t *app);
 int app_persistence_load_app_file(const char *path, app_state_t *app);
-int app_persistence_save_nvs(const char *namespace_name, const char *key, const app_state_t *app);
-int app_persistence_load_nvs(const char *namespace_name, const char *key, app_state_t *app);
+int app_persistence_save_nvs(const char *namespace_name, const char *key, const app_persisted_state_t *snapshot);
+int app_persistence_load_nvs(const char *namespace_name, const char *key, app_persisted_state_t *snapshot);
 
 #endif
