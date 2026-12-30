@@ -305,12 +305,14 @@ void ui_page_reader(gfx_framebuffer_t *fb, const app_state_t *app, const font_t 
         reader_library_page_text(app->current_book, app->reader_page),
         app->reader_indent_enabled, app->paragraph_gap);
     (void)font;
+    font_highlight(app->search_jump ? app->search.keyword : NULL);
     for (int offset = 0; offset <= (app->reader_bold_enabled != 0); ++offset) {
         font_draw_text_box_spaced_family(metrics.size, app->reader_font_index, fb,
                                          metrics.margin + offset, metrics.top,
                                          metrics.width, metrics.height, body_text,
                                          metrics.line_height, GFX_BLACK);
     }
+    font_highlight(NULL);
     epd_expand_reader_rows(fb, metrics.top, metrics.height);
     if (!app->hide_header) ui_draw_status_bar(fb, app, font);
     if (app->progress_bar)
@@ -385,7 +387,8 @@ void ui_page_reader(gfx_framebuffer_t *fb, const app_state_t *app, const font_t 
             "我的书签",
             reader_library_book_layout_complete(app->current_book) ? "进度跳转" : "进度跳转  (分页中)",
             app->return_valid ? "返回上次位置" : "暂无跳转记录",
-            "全屏刷新", "全文搜索", "阅读统计", "页面样式", "封面与插图"
+            "全屏刷新", "全文搜索", "阅读统计", "页面样式", "封面与插图",
+            "添加摘录", "我的笔记", "导出笔记"
         };
         /* Centered menu overlay */
         int menu_w = 320;

@@ -1,3 +1,5 @@
+#include "app/reading_stats.h"
+#include "platform/reader_info.h"
 #include "platform/esp_upgrade.h"
 #include "platform/esp_device_services.h"
 #include "app/runtime_policy.h"
@@ -316,8 +318,8 @@ esp_status_update_t esp_services_poll(app_state_t *app) {
             }
         }
     }
-    if (minute >= 0 && (last_battery_sample_minute < 0 ||
-                        minute - last_battery_sample_minute >= 5)) {
+    long long battery_minute = esp_timer_get_time()/60000000;
+    if (last_battery_sample_minute < 0 || battery_minute - last_battery_sample_minute >= 5) {
         int battery_mv;
         int battery_percent = 0;
         int battery_valid = esp_battery_read_percent(&battery_percent,
@@ -328,7 +330,9 @@ esp_status_update_t esp_services_poll(app_state_t *app) {
             app->battery_percent = battery_percent;
             status_changed = 1;
         }
-        last_battery_sample_minute = minute;
+        reader_info_power(battery_percent,battery_valid ? battery_mv : 0);
+        if (battery_valid) reading_stats_battery(time(NULL),battery_mv,battery_percent);
+        last_battery_sample_minute = battery_minute;
     }
     if (app->ota_code && !esp_upgrade_available()) {
         app->ota_code = app->update_check_requested = 0;

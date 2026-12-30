@@ -30,6 +30,7 @@ typedef struct {
     int wifi_connected;
     int weather_city_index;
     int power_saving_enabled;
+    int sleep_index, goal_index;
     int bookshelf_layout;
     int bluetooth_enabled;
     int dictionary_enabled;

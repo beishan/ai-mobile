@@ -2,6 +2,10 @@
 #define FIRMWARE_POLICY_H
 #include <string.h>
 
+static inline int firmware_power_allowed(int valid, int percent) {
+    return valid && percent >= 30 && percent <= 100;
+}
+
 /* Require a strictly newer numeric release and the same display target. */
 static inline int firmware_upgrade_allowed(const char *current, const char *candidate) {
     int comparison = 0;

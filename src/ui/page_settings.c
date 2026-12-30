@@ -111,7 +111,7 @@ void ui_page_settings(gfx_framebuffer_t *fb, const app_state_t *app, const font_
         settings_draw_item(fb, 544, row_h, SETTINGS_ICON_LEAF, "电池节能模式", "", app->power_saving_enabled ? 1 : 0);
         settings_divider(fb, 544 + row_h);
         settings_draw_selection(fb, app, 5, 544 + row_h, row_h);
-        settings_draw_item(fb, 544 + row_h, row_h, SETTINGS_ICON_STORAGE, "存储空间", "已使用 12.6GB / 32GB", -1);
+        settings_draw_item(fb, 544 + row_h, row_h, SETTINGS_ICON_STORAGE, "存储空间", "空间与缓存", -1);
 
         settings_draw_dynamic_value(fb, 184,
                                     app->wifi_connected ? "Connected" : "Configure");
@@ -119,19 +119,19 @@ void ui_page_settings(gfx_framebuffer_t *fb, const app_state_t *app, const font_
                                     app->bluetooth_enabled ? "On" : "Off");
         settings_draw_dynamic_value(fb, 420,
                                     app->time_sync_requested ? "Starting..." : "Sync now");
-        settings_draw_dynamic_value(fb, 600, "Open SD files");
+        settings_draw_dynamic_value(fb, 600, "SD");
     } else {
         const int page_offset = 540;
 
         draw_section_header(fb, section_x, 690 - page_offset, "内容与服务");
         draw_settings_group_box(fb, group_x, 724 - page_offset, group_w, row_h, 7);
         settings_draw_selection(fb, app, 6, 724 - page_offset, row_h);
-        settings_draw_item(fb, 724 - page_offset, row_h, SETTINGS_ICON_DICT, "字典管理", "已安装 3 个字典", -1);
+        settings_draw_item(fb, 724 - page_offset, row_h, SETTINGS_ICON_DICT, "字典管理", "", -1);
 
         draw_section_header(fb, section_x, 820 - page_offset, "关于与更新");
         draw_settings_group_box(fb, group_x, 854 - page_offset, group_w, row_h * 2, 7);
         settings_draw_selection(fb, app, 7, 854 - page_offset, row_h);
-        settings_draw_item(fb, 854 - page_offset, row_h, SETTINGS_ICON_INFO, "关于设备", "型号 Reader X", -1);
+        settings_draw_item(fb, 854 - page_offset, row_h, SETTINGS_ICON_INFO, "关于设备", "设备诊断", -1);
         settings_divider(fb, 854 + row_h - page_offset);
         settings_draw_selection(fb, app, 8, 854 + row_h - page_offset, row_h);
         settings_draw_item(fb, 854 + row_h - page_offset, row_h, SETTINGS_ICON_UPDATE, "软件更新", "Web OTA", -1);
@@ -154,7 +154,7 @@ void ui_page_settings(gfx_framebuffer_t *fb, const app_state_t *app, const font_
     const char *savers[] = {"保持页面", "时钟", "书籍封面", "自定义图片"};
     char tip[120] = "";
     if (app->settings_selection == 4) {
-        snprintf(tip, sizeof(tip), "电源键切换长按休眠方式    %s",
+        snprintf(tip, sizeof(tip), "长按上下调待机 %d 秒   电源键切换 %s", app_idle_seconds(app),
                  app->deep_sleep ? "深睡 30 分钟" : "按键唤醒");
         if (app->deep_sleep)
             font_draw_text_builtin(16, fb, 42, 735, "深睡期间仅可复位或等待定时唤醒", GFX_BLACK);

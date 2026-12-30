@@ -33,7 +33,7 @@ typedef enum {
 
 #include <stdint.h>
 #include "app/book_search.h"
-enum { TOOL_NONE, TOOL_WORD, TOOL_SCAN, TOOL_RESULTS, TOOL_STATS, TOOL_STYLE, TOOL_IMAGES };
+enum { TOOL_NONE, TOOL_WORD, TOOL_SCAN, TOOL_RESULTS, TOOL_STATS, TOOL_STYLE, TOOL_IMAGES, TOOL_EXCERPT, TOOL_NOTES, TOOL_EXPORT };
 
 /* Legacy progress slots and number of covers per shelf screen. */
 #define APP_BOOK_COUNT 9
@@ -77,6 +77,7 @@ typedef struct {
     int tool, tool_row, word_start, word_length, image_count;
     int paragraph_gap, hide_header, hide_footer, progress_bar, screensaver, deep_sleep;
     int ota_code;
+    int search_progress, search_history_row, search_jump;
     book_search_t search;
     int file_browser_selection;
     int file_browser_error;
@@ -140,6 +141,11 @@ typedef struct {
     int english_review_count;
     int english_answer_state[APP_ENGLISH_WORD_COUNT];
     int settings_selection;
+    unsigned storage_revision;
+    int storage_view, storage_row, storage_status, storage_book, reindex_requested;
+    int sleep_index, goal_index;
+    int note_status;
+    char excerpt[193];
     int bluetooth_enabled;
     int dictionary_enabled;
     int time_sync_requested;
@@ -174,6 +180,7 @@ typedef struct {
     int power_saving_enabled;
 } app_state_t;
 
+int app_idle_seconds(const app_state_t *app);
 int app_tool_poll(app_state_t *app);
 void app_tool_open(app_state_t *app, int tool);
 void app_tool_button(app_state_t *app, app_button_t button);

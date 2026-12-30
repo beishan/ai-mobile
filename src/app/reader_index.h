@@ -57,7 +57,8 @@ int reader_index_load(reader_book_slot_t *slot, const reader_layout_t *layout,
                       reader_checkpoint_t *resume, int preview);
 int reader_index_save(const reader_book_slot_t *slot, const reader_layout_t *layout,
                       const reader_checkpoint_t *resume);
-void reader_index_cleanup(const reader_book_slot_t *slots, int count);
+int reader_index_discard(const reader_book_slot_t *slot);
+int reader_index_cleanup(const reader_book_slot_t *slots, int count);
 uint64_t reader_file_fingerprint(const char *path, uint32_t key, int cache);
 void reader_forget_fingerprint(const char *path, long length);
 

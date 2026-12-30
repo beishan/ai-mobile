@@ -1,6 +1,9 @@
 #include "ui/page_internal.h"
 
 #include <stdio.h>
+#ifdef ESP_PLATFORM
+#include "platform/esp_web_admin.h"
+#endif
 #include <string.h>
 
 static void render_wifi_networks(gfx_framebuffer_t *fb, const app_state_t *app) {
@@ -12,6 +15,10 @@ static void render_wifi_networks(gfx_framebuffer_t *fb, const app_state_t *app) 
 
     font_draw_text_builtin(29, fb, 22, 54, "Wi-Fi", GFX_BLACK);
 
+#ifdef ESP_PLATFORM
+    snprintf(line,sizeof(line),"Web  %s",esp_web_admin_password());
+    font_draw_text_aligned_builtin(16,fb,130,58,320,line,FONT_ALIGN_RIGHT,GFX_BLACK);
+#endif
     /* Current connection card is informational and is not part of the selection list. */
     gfx_draw_rounded_rect_thick(fb, 18, 91, 444, 96, 10, 2, GFX_BLACK);
     font_draw_text_builtin(14, fb, 34, 103, "当前连接", GFX_BLACK);

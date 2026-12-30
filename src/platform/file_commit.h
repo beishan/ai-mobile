@@ -12,6 +12,7 @@ typedef struct {
 } file_commit_t;
 
 int file_commit_begin(file_commit_t *tx, const char *path);
+int file_commit_publish(const char *path, const char *source);
 int file_commit_finish(file_commit_t *tx);
 void file_commit_abort(file_commit_t *tx);
 int file_commit_recover(const char *path);

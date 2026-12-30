@@ -13,7 +13,7 @@ endif
 UI_SRCS := src/ui/reader_image.c src/ui/pages.c src/ui/page_simple.c src/ui/page_layout.c src/ui/icons.c \
            src/ui/page_common.c src/ui/page_home.c src/ui/page_library.c src/ui/page_reader.c \
            src/ui/page_weather.c src/ui/page_calendar.c src/ui/page_settings.c src/ui/page_wifi.c
-COMMON_SRCS := src/app/book_search.c src/app/reading_stats.c src/app/reader_tools.c src/ui/page_tools.c src/platform/file_commit.c src/app/reading_position.c src/app/shelf.c src/gfx/gfx.c src/platform/epd_frame.c src/platform/input_debounce.c src/platform/storage_io.c \
+COMMON_SRCS := src/platform/reader_info.c src/app/notes.c src/platform/resume.c src/app/book_search.c src/app/reading_stats.c src/app/reader_tools.c src/ui/page_tools.c src/platform/file_commit.c src/app/reading_position.c src/app/shelf.c src/gfx/gfx.c src/platform/epd_frame.c src/platform/input_debounce.c src/platform/storage_io.c \
                src/platform/esp_time_sync_host.c src/app/app_state.c src/app/app_page_names.c \
                src/app/app_persistence.c src/app/file_browser.c src/app/reader_library.c src/app/reader_index.c \
                src/app/reader_library_path.c src/app/epub_reader.c src/font/font.c \

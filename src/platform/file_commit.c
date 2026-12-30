@@ -68,12 +68,24 @@ void file_commit_abort(file_commit_t *tx) {
     unlink(tx->staging);
 }
 
+static int publish(file_commit_t *tx);
+
+int file_commit_publish(const char *path, const char *source) {
+    file_commit_t tx;
+    if (paths(&tx, path) || recover(&tx) || rename(source, tx.staging)) return -1;
+    return publish(&tx);
+}
+
 int file_commit_finish(file_commit_t *tx) {
     if (!tx->file) return -1;
     int failed = ferror(tx->file) || fflush(tx->file) || fsync(fileno(tx->file));
     if (fclose(tx->file) != 0) failed = 1;
     tx->file = NULL;
-    if (failed) goto abort;
+    if (failed) { file_commit_abort(tx); return -1; }
+    return publish(tx);
+}
+
+static int publish(file_commit_t *tx) {
     /* FAT cannot replace an existing destination with rename(). */
     int moved = rename(tx->path, tx->backup) == 0;
     if (!moved && errno != ENOENT) goto abort;

@@ -89,22 +89,35 @@ Open a book, then press HOME to open the reading menu. BACK closes a tool.
 
 | Menu | Controls and behavior |
 |---|---|
-| 全文搜索 | Once pagination finishes, use UP/DOWN to move the start of a phrase on the current page. Hold to move ten characters. Short POWER cycles the length from one to twelve characters. HOME searches. BACK cancels a scan. Results group exact matches by page. Select 继续搜索 for the next 64 pages of results. HOME jumps and 返回上次位置 returns to the previous page. |
-| 阅读统计 | Shows today's reading time, total time, forward page turns and the current reading streak. Time pauses in menus and after two inactive minutes. Jumping or moving backward adds no turns. Reading the same pages again can add turns. The date and streak require a synchronized clock. The reader saves counters to the SD card in `.ai_mobile/activity.dat`. |
+| 全文搜索 | Once pagination finishes, use UP/DOWN to move the start of a phrase on the current page. Hold DOWN to move ten characters. Hold UP to cycle through the last five keywords. Short POWER cycles the length from one to twelve characters. HOME searches. BACK cancels a scan. Results group exact matches by page. Select 继续搜索 for the next 64 pages of results. HOME jumps to a page with matches underlined. Hold UP or DOWN to move between results in this batch. POWER returns to the list. 返回上次位置 returns to the previous page. |
+| 阅读统计 | Shows today's reading time, total time, current book activity, forward page turns and the current reading streak. UP/DOWN cycle through 7-day and 30-day reading charts and the last recorded battery level for each of 30 days. HOME cycles the daily goal through 30, 45, 60 and 15 minutes. Time pauses in menus and after two inactive minutes. Jumping or moving backward adds no turns. Reading the same pages again can add turns. The date and streak require a synchronized clock. The reader saves counters to the SD card in `.ai_mobile/activity.dat`. |
 | 页面样式 | Use UP/DOWN to select paragraph spacing, header, footer or progress bar. HOME toggles the option. Paragraph spacing changes pagination. Use 阅读设置 for external font families, font size, margins, indentation, line spacing and bold. |
-| 封面与插图 | UP/DOWN browse JPEG resources from the EPUB manifest. A declared JPEG cover appears first. The ESP32 decoder supports baseline JPEG files up to 2 MiB. The gallery displays pictures separately from the reading text. The catalog indents XHTML heading levels h1 to h6. |
+| 封面与插图 | UP/DOWN browse JPEG resources from the EPUB manifest. A declared JPEG cover appears first. The ESP32 decoder supports baseline JPEG files up to 2 MiB. The gallery displays pictures separately from the reading text. The catalog reads nested EPUB NAV or NCX links and uses XHTML headings when a useful navigation document is unavailable. |
+| 添加摘录 | Move the start on the current page with UP/DOWN. POWER switches between start and length. Hold an arrow to move ten characters. HOME saves up to 64 characters (192 UTF-8 bytes), book, chapter, original page, byte position and time. |
+| 我的笔记 | Browse this book's excerpts with UP/DOWN. HOME jumps using the saved byte position after layout changes. Wait for pagination if the position is outside the preview. |
+| 导出笔记 | Press HOME to write this book's TXT and Markdown files under `/sdcard/.ai_mobile/notes-<book ID>.*`. The editable records live in `notes.dat`. Older excerpts with an unset clock have time zero. |
 
 Older indexes rebuild on first use. EPUB headings and whitespace are extracted differently in this release. Check the restored position and bookmarks in previously opened EPUBs after upgrading.
 
+## Storage and diagnostics
+
+Open 系统设置 → 存储空间 to see total, free and used space and the sizes of books, fonts, EPUB text and indexes. A warning appears below 16 MiB free. UP/DOWN select an operation and HOME confirms. 浏览文件 opens the file browser. 清理失效缓存 removes orphaned EPUB text, tables of contents and index files. A complete shelf scan also cleans orphaned caches. Reading records, notes and bookmarks are separate.
+
+Select 重建单本索引 and tap POWER to change books. Holding an arrow skips ten books. Rebuilding a long book can take time. 重建全部索引 discards derived indexes and rescans the shelf. The first books receive previews and the rest rebuild on demand. Wait for active indexing or pagination to finish before performing maintenance.
+
+Open 关于设备 or use 设备 → 设备诊断与存储 in the Web UI to inspect the running firmware, panel, chip, flash, app partition, memory, battery, SD, Wi-Fi signal, uptime and reset reason.
+
 ## Power and screensavers
 
-Select 电池节能模式 in system settings. HOME toggles power saving. Short POWER changes what a long POWER press does. Light sleep is the default and supports button wake. The optional timed deep sleep restarts the reader after 30 minutes. The existing five buttons use GPIO38 through GPIO42 and cannot wake this board from deep sleep. Reset the board for an earlier restart. Enable bookshelf startup resume to reopen the last shelf book on boot.
+Select 电池节能模式 in system settings. HOME toggles power saving. Hold UP/DOWN to select an idle interval of 30, 60, 180 or 300 seconds. Reading gets at least 120 seconds so the idle timer can finish counting active time. Short POWER changes what a long POWER press does. Light sleep is the default and supports button wake. The optional timed deep sleep restarts the reader after 30 minutes. The existing five buttons use GPIO38 through GPIO42 and cannot wake this board from deep sleep. Reset the board for an earlier restart. Enable bookshelf startup resume to reopen the last shelf book on boot.
 
 Select 书架布局 and tap POWER to cycle through the current page, a static clock showing the sleep time, an EPUB cover and a custom image. Long POWER saves the reading state and shows the selected screensaver. A missing image falls back to the clock. Wait for indexing, pagination, uploads, Wi-Fi scanning and weather requests to finish before requesting sleep.
 
 ## Web controls
 
-Connect to a trusted LAN and open the reader's IP in a browser. Disable power saving to keep the server available during a session. The books tab accepts multiple TXT and EPUB files, shows favorites and progress, filters names, and asks for confirmation before deleting selected visible books. Refresh progress after reindexing. The existing per-book upload limit is 32 MiB.
+Connect to a trusted LAN and open the reader's IP in a browser. Use the 16-character password shown on the reader's Wi-Fi settings screen. Restarting the Web service generates a new password. A new login replaces the previous session. After 15 minutes without requests, log in again. The provisioning hotspot only accepts Wi-Fi setup operations after login. Disable power saving to keep the server available during a session. The books tab accepts multiple TXT and EPUB files, shows favorites and progress, filters names, and asks for confirmation before deleting selected visible books. Refresh progress after reindexing. Each book can be up to 200 MiB. The browser first computes a checksum, then sends 512 KiB chunks. The queue shows progress, speed and estimated time remaining. Confirm overwrites before uploading. The existing book remains available until the completed upload passes CRC32 verification. Leave enough space for both copies. After a disconnect, reselect the same file to resume from the last saved offset. Incomplete files use the suffixes `.resume` and `.state`.
+
+In 设备, open 查看笔记 to edit comments of up to 255 UTF-8 bytes. Save changes before downloading TXT or Markdown. Web exports include all books.
 
 Open 全文搜索 on the reader and wait for pagination. In the browser's 设备 tab submit a keyword of up to 64 UTF-8 bytes. View results on the reader. The same tab can convert PNG or JPEG to a 480 × 800 JPEG screensaver and upload it to `/sdcard/sleep.jpg`.
 
@@ -113,10 +126,12 @@ Open 全文搜索 on the reader and wait for pagination. In the browser's 设备
 1. First install the full matching PlatformIO build over USB, including the rollback-capable bootloader and the two 5 MiB OTA partitions in `partitions_16mb.csv`. For an older generated `sdkconfig.<environment>`, check that `CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y` and the custom partition table are enabled before rebuilding. Preserve local configuration overrides.
 2. Use `esp32-n16r8` for SSD1677 or `esp32-n16r8-hink-e037a03-a1` for HINK. Release builds use `READER_VERSION` in the top-level CMake file and a panel suffix. Increment the numeric version for each new release.
 3. Keep external power connected. In system settings select 软件更新 and press HOME. Enter the one-use six-digit code in 设备 on the Web page within two minutes. Leaving the setting cancels the code. Reauthorize after a failed attempt.
-4. Upload the new matching application's `.pio/build/<environment>/firmware.bin`. The reader checks project, panel and version before starting the write, then validates the image in the inactive partition. It restarts after selecting the new image. Check the version again after reconnecting.
+4. The device requires a valid battery reading of at least 30%. Sign the application with the matching private key using `python3 tools/ota_sign.py --sign .pio/build/<environment>/firmware.bin`. Upload the resulting `firmware.signed.bin`. The device checks the project, panel and version, verifies the ECDSA P-256 signature over the SHA-256 digest and validates the inactive partition. It saves progress and reading statistics before selecting the new image. Log in again to check the version and upgrade result.
 5. The new app confirms boot after first display presentation and input task startup. The rollback-capable bootloader can restore the previous app if the new app resets before confirmation. This check does not cover failures after confirmation.
 
-The Web interface uses HTTP. The upgrade code authorizes an attempt and the image checks do not authenticate the firmware publisher. Use trusted firmware on an isolated trusted network. Keep the USB recovery path available.
+The signing tool uses the Python `cryptography` package. Keep a secure offline backup of `.reader-keys/ota.pem`. It is excluded from Git. The firmware embeds the corresponding public key from `src/platform/ota_public_key.h`. An independent installation without the matching private key can move the public header aside, run `python3 tools/ota_sign.py --init` to create its own key pair, then rebuild and install over USB. Existing devices require a USB installation to adopt that new public key.
+
+The Web interface uses plain HTTP. Credentials, notes and book contents travel without transport encryption. Use an isolated trusted network and keep USB recovery available.
 
 ## Current Firmware Status
 

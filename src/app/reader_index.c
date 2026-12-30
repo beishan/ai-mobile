@@ -1,3 +1,4 @@
+#include <errno.h>
 #include "app/reader_index.h"
 #include "app/reader_library_path.h"
 #include "font/font.h"
@@ -162,7 +163,7 @@ int reader_index_epub_info(reader_book_slot_t *s) {
     index_header_t h;
     struct stat st;
     int ok = file && fread(&h, sizeof(h), 1, file) == 1 &&
-             h.version == 6 && h.id == s->id && h.fingerprint == s->fingerprint &&
+             h.version == 7 && h.id == s->id && h.fingerprint == s->fingerprint &&
              h.header_checksum == digest(0, &h, offsetof(index_header_t, header_checksum)) &&
              !stat(s->content_path, &st) && (uint64_t)st.st_size == h.length &&
              !h.title[sizeof(h.title)-1] && !h.author[sizeof(h.author)-1];
@@ -188,7 +189,7 @@ int reader_index_save(const reader_book_slot_t *s, const reader_layout_t *layout
     struct stat st;
     if (stat(s->content_path, &st)) return -1;
     index_header_t h = {0};
-    h.version = 6;
+    h.version = 7;
     h.id = s->id;
     h.fingerprint = s->fingerprint;
     h.layout = *layout;
@@ -231,7 +232,7 @@ static int load_index(reader_book_slot_t *s, const reader_layout_t *layout,
     int ok = 0;
     reader_book_slot_t *temp = calloc(1, sizeof(*temp));
     if (!temp || fread(&h, sizeof(h), 1, file) != 1 ||
-        h.version != 6 || h.id != s->id || h.fingerprint != s->fingerprint ||
+        h.version != 7 || h.id != s->id || h.fingerprint != s->fingerprint ||
         h.header_checksum != digest(0, &h, offsetof(index_header_t, header_checksum)) ||
         h.length != (uint64_t)text.st_size || memcmp(&h.layout, layout, sizeof(*layout)) ||
         strncmp(h.family, font_manager_family_name(layout->font_family), sizeof(h.family)) ||
@@ -288,9 +289,18 @@ int reader_index_load(reader_book_slot_t *s, const reader_layout_t *layout,
     return result;
 }
 
-void reader_index_cleanup(const reader_book_slot_t *slots, int count) {
+int reader_index_discard(const reader_book_slot_t *slot) {
+    char path[96];
+    index_path(path,slot->id);
+    if (file_commit_recover(path) || (unlink(path) && errno != ENOENT)) return -1;
+    hint_path(path,slot->legacy_id);
+    return file_commit_recover(path) || (unlink(path) && errno != ENOENT) ? -1 : 0;
+}
+
+int reader_index_cleanup(const reader_book_slot_t *slots, int count) {
     storage_io_lock(STORAGE_IO_BACKGROUND);
     DIR *dir = opendir(INDEX_ROOT);
+    int rc = !dir && errno != ENOENT ? -1 : 0;
     if (dir) {
         struct dirent *entry;
         while ((entry = readdir(dir))) {
@@ -306,10 +316,34 @@ void reader_index_cleanup(const reader_book_slot_t *slots, int count) {
                 char path[96];
                 if (hint) hint_path(path, id);
                 else index_path(path, id);
-                (void)unlink(path);
+                if (unlink(path)) rc = -1;
             }
         }
         closedir(dir);
     }
+#ifdef ESP_PLATFORM
+    const char *root = "/sdcard/.ai_epub_cache";
+#else
+    const char *root = "out/.epub_cache";
+#endif
+    dir = opendir(root);
+    if (dir) {
+        struct dirent *entry;
+        while ((entry = readdir(dir))) {
+            const char *name = entry->d_name;
+            if (strspn(name,"0123456789abcdefABCDEF") != 8 ||
+                (strcmp(name+8,".txt") && strcmp(name+8,".txt.toc"))) continue;
+            uint32_t id = (uint32_t)strtoul(name,NULL,16);
+            int i = 0;
+            while (i < count && slots[i].id != id) i++;
+            if (i == count) {
+                char path[96];
+                snprintf(path,sizeof(path),"%s/%.16s",root,name);
+                if (unlink(path)) rc = -1;
+            }
+        }
+        closedir(dir);
+    } else if (errno != ENOENT) rc = -1;
     storage_io_unlock();
+    return rc;
 }

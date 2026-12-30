@@ -1,5 +1,8 @@
 idf_component_register(
     SRCS
+        "platform/reader_info.c"
+        "app/notes.c"
+        "platform/resume.c"
         "app/book_search.c"
         "app/reading_stats.c"
         "app/reader_tools.c"
@@ -68,6 +71,8 @@ idf_component_register(
         esp_netif
         esp_rom
         esp_wifi
+        bootloader_support
+        spi_flash
         esp_http_server
         esp_http_client
         esp_adc

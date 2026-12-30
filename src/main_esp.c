@@ -1,3 +1,4 @@
+#include "platform/reader_info.h"
 #include "platform/esp_weather.h"
 #include "esp_system.h"
 #include "platform/esp_upgrade.h"
@@ -118,6 +119,8 @@ void app_main(void) {
         int battery_mv;
         app.battery_valid = esp_battery_read_percent(&app.battery_percent,
                                                      &battery_mv) == 0;
+        reader_info_power(app.battery_percent,app.battery_valid ? battery_mv : 0);
+        if (app.battery_valid) reading_stats_battery(time(NULL),battery_mv,app.battery_percent);
     }
     gfx_init(fb);
     esp_display_init(&display);
@@ -155,7 +158,7 @@ void app_main(void) {
     if (sd_mounted && esp_config_backup_save_platform() != 0) {
         ESP_LOGW(TAG, "failed to refresh platform configuration backup on SD");
     }
-    esp_services_start(&app, sd_mounted);
+    esp_upgrade_power(app.battery_valid,app.battery_percent);
     last_activity_us = esp_timer_get_time();
 
     if (sd_mounted) {
@@ -165,11 +168,17 @@ void app_main(void) {
     ESP_LOGI(TAG, "input loop ready: %lldms",
              (long long)((esp_timer_get_time() - boot_start_us) / 1000));
     esp_upgrade_confirm(first_frame_ok && display.hardware_ready && input.event_queue && input.scan_task_started);
+    esp_services_start(&app, sd_mounted);
     while (1) {
+        if (!app.reader_library_loading && !esp_upgrade_busy() && esp_web_admin_reboot_due()) {
+            reading_stats_tick(time(NULL),0,0,0);
+            if (!esp_store_save_now(&app) && !reading_stats_save()) esp_restart();
+            ESP_LOGW(TAG,"Wi-Fi restart deferred because state save failed");
+        }
         if (esp_upgrade_reboot_due()) {
             reading_stats_tick(time(NULL), 0, 0, 0);
-            (void)esp_store_save_now(&app);
-            esp_restart();
+            int saved = !esp_store_save_now(&app) && !reading_stats_save();
+            if (esp_upgrade_activate(saved)) esp_restart();
         }
         app_button_t button;
         int button_repeat_count = 1;
@@ -182,11 +191,13 @@ void app_main(void) {
              library_snapshot.phase == ESP_ASYNC_FAILED) &&
             pagination_snapshot.phase == ESP_ASYNC_IDLE &&
             (app.page == APP_PAGE_HOME || app.page == APP_PAGE_BOOKSHELF ||
-             app.page == APP_PAGE_WIFI_SETUP || app.page == APP_PAGE_SETTINGS) &&
-            esp_web_admin_take_books_changed()) {
+             app.page == APP_PAGE_WIFI_SETUP || app.page == APP_PAGE_SETTINGS || app.page == APP_PAGE_ABOUT) &&
+            (esp_web_admin_take_books_changed() || app.reindex_requested)) {
+            app.reindex_requested = 0;
             ESP_LOGI(TAG, "web book change detected; refreshing bookshelf");
             esp_store_begin_reindex(&app);
             if (esp_reader_index(&app) != 0 && reader_library_book_count() > 0) {
+                app.storage_status = -1;
                 /* No worker started, so the previous live library remains usable. */
                 esp_store_cancel_reindex();
             }
@@ -200,12 +211,19 @@ void app_main(void) {
             }
         }
         if (library_snapshot.phase == ESP_ASYNC_FAILED) {
+            if (app.reader_library_loading && app.page == APP_PAGE_ABOUT && app.storage_view) {
+                app.reader_library_loading = 0;
+                app.storage_status = -1;
+                ui_render_page(fb,&app,&font);
+                esp_display_present(&display,fb);
+            }
             app.reader_library_loading = 0;
         }
         if (library_snapshot.phase == ESP_ASYNC_COMPLETE) {
             esp_async_library_mark_ready();
             log_memory("library ready");
             app.reader_library_loading = 0;
+            app.storage_revision++;
             app.reader_library_progress = 100;
             esp_store_finish_reindex(&app);
             esp_web_admin_publish(&app, 1);
@@ -215,7 +233,8 @@ void app_main(void) {
             display.reading_mode = app.page == APP_PAGE_READER ? app.reader_refresh_mode + 1 : 0;
             ESP_LOGI(TAG, "background indexing complete: loaded %d TXT/EPUB book(s) from %s",
                      library_snapshot.loaded_count, ESP_SD_BOOK_DIRECTORY);
-            if (app.page == APP_PAGE_BOOKSHELF || app.page == APP_PAGE_HOME || app.page == APP_PAGE_READER) {
+            if (app.page == APP_PAGE_BOOKSHELF || app.page == APP_PAGE_HOME || app.page == APP_PAGE_READER ||
+                (app.page == APP_PAGE_ABOUT && app.storage_view)) {
                 ui_render_page(fb, &app, &font);
                 if (esp_display_present_partial(&display, fb, 0, 32,
                                                 GFX_WIDTH, GFX_HEIGHT - 32) != 0) {
@@ -462,6 +481,7 @@ void app_main(void) {
             esp_display_present_auto(&display, fb);
         }
         esp_status_update_t update = esp_services_poll(&app);
+        esp_upgrade_power(app.battery_valid, app.battery_percent);
         if (update == ESP_STATUS_HEADER && app.page == APP_PAGE_READER &&
             (app.hide_header || app.tool)) update = ESP_STATUS_NONE;
         if (update != ESP_STATUS_NONE) {
@@ -480,15 +500,17 @@ void app_main(void) {
             int64_t now_us = esp_timer_get_time();
             if (app.power_saving_enabled &&
                 now_us - last_activity_us >=
-                    (int64_t)POWER_IDLE_SLEEP_MS * 1000 &&
+                    (int64_t)app_idle_seconds(&app) * 1000000 &&
                 esp_services_can_sleep() &&
                 library_snapshot.phase != ESP_ASYNC_RUNNING &&
                 pagination_snapshot.phase != ESP_ASYNC_RUNNING &&
                 app.page != APP_PAGE_WIFI_SETUP && app.tool != TOOL_SCAN &&
                 !app.ota_code) {
                 reading_stats_tick(time(NULL), 0, 0, 0);
-                if (esp_store_flush() != 0) {
+                if (esp_store_flush() != 0 || reading_stats_save() != 0) {
                     ESP_LOGW(TAG, "failed to flush pending state before idle sleep");
+                    last_activity_us = now_us;
+                    continue;
                 }
                 if (esp_power_light_sleep(0)) {
                     last_activity_us = esp_timer_get_time();

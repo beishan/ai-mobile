@@ -14,6 +14,9 @@ typedef struct {
 typedef void (*reader_library_progress_callback_t)(int book_index, int percent, void *context);
 
 const char *reader_library_text_path(int book);
+int reader_library_open_error(void);
+int reader_library_cleanup(void);
+int reader_library_rebuild(int book);
 int reader_library_book_count(void);
 int reader_library_shelf_count(void);
 uint32_t reader_library_legacy_id(int book);
@@ -25,6 +28,7 @@ const reader_book_t *reader_library_book(int book_index);
 uint32_t reader_library_anchor(int book, int page);
 int reader_library_locate(int book, uint32_t offset, int page, int chapter);
 void reader_library_release_layout(int book);
+uint32_t reader_library_text_length(int book);
 int reader_library_page_count(int book_index);
 const char *reader_library_source_text(int book_index);
 int reader_library_load_book_file(int book_index, const char *path);

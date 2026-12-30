@@ -29,7 +29,7 @@ node tests/test_admin.js
 
 The Web tests use Node 18+ with mocked requests. For JPEG previews in desktop builds, install libjpeg-turbo with pkg-config metadata before building. ESP32 uses the on-chip JPEG decoder.
 
-The reader tests build isolated libraries of 100, 500 and 1,000 books. A 55,000-page fixture covers cache recovery, resuming from an interrupted index, jumps and late chapters. Other tests cover bookmarks, renamed and replaced files, sorting, recent books and simulated upload stalls.
+The reader tests build isolated libraries of 100, 500 and 2,000 books. A 100,000-page fixture with 10,000 chapters covers cache recovery, resuming from an interrupted index, jumps and late chapters. Other tests cover bookmarks, renamed and replaced files, sorting, recent books, notes after reflow, 727 EPUB spine entries and interrupted uploads of 50, 100 and 200 MiB. Allow roughly 400 MiB of free space for the transfer tests.
 
 Use `make test-panels` to run just the display tests. It compiles the same
 window and controller tests for both panels and checks HINK text rendering.
@@ -63,7 +63,7 @@ The headless simulator writes the latest 480 x 800 frame to `out/frame.ppm`.
 
 ## Reader tools and updates
 
-The [operation manual](docs/OPERATION_MANUAL.md#reader-tools) covers full-text search, statistics, page styles, EPUB images, screensavers, timed deep sleep and Web controls. Install the matching bootloader and partition table over USB before using [Web firmware updates](docs/OPERATION_MANUAL.md#firmware-updates). The default light sleep supports waking with the buttons. Timed deep sleep requires a reset or a 30-minute wait on this board.
+The [operation manual](docs/OPERATION_MANUAL.md#reader-tools) covers full-text search, statistics, notes, storage management, device diagnostics, page styles, EPUB images, screensavers, timed deep sleep and Web controls. Open Wi-Fi settings for the temporary Web password. Use HTTP only on a trusted network. Install the matching bootloader and partition table over USB before using [Web firmware updates](docs/OPERATION_MANUAL.md#firmware-updates). The default light sleep supports waking with the buttons. Timed deep sleep requires a reset or a 30-minute wait on this board.
 
 ## Current Modules
 
@@ -80,7 +80,9 @@ The [operation manual](docs/OPERATION_MANUAL.md#reader-tools) covers full-text s
 - Calendar: month switching and selected-day detail strip.
 - English: front/back word card, known/review counts, answer-state dots.
 - Settings: font size, line spacing, WiFi, city, and power-saving state.
-- About: ESP32-S3 N16R8 plus 4.26 inch 480 x 800 SSD1677 SPI panel target.
+- About shows the running firmware, chip, selected panel, driver, flash and memory usage, battery, SD, Wi-Fi, uptime and reset reason. The simulator labels itself and leaves unsupported readings blank.
+- Storage management shows usage by category, removes orphaned cache files and supports single-book rebuilds or a complete library refresh.
+- The device saves excerpts and comments to the SD card. Use the Web device tab to edit comments and download TXT or Markdown. The reader can export the current book directly to SD.
 
 ## ESP32 Firmware
 
@@ -150,12 +152,12 @@ pio device monitor -e esp32-n16r8
 - The SSD1677 display layer keeps a 48,000-byte previous-frame cache in PSRAM and derives one byte-aligned dirty rectangle from actual framebuffer differences. Unchanged frames are skipped, small changes use one differential partial refresh, and generic UI changes covering at least 70% of the panel use a full refresh. Entering the reader and turning text pages explicitly use a partial refresh for the reader area; the cumulative ghosting limit still promotes an occasional update to a full refresh.
 - Reader refresh limits for clear, balanced and fast modes are 5/12/24 updates on SSD1677 and 5/10/20 on HINK. The area budget can trigger an earlier full refresh. Adjust the count limits in `src/platform/reading_refresh.h` after measuring actual ghosting.
 - The reader matches content across moves and renames and migrates older path-and-size records. For large files it caches a fingerprint using size, modification time and three samples. Web replacement invalidates the hint. An offline edit that leaves all those inputs unchanged can require clearing the affected `.fid` and `.idx` files. Identical copies on one shelf use path information to distinguish them.
-- Uploads receive data outside the storage lock and write at most 16 KiB per lock acquisition. The web UI allows cancellation. Three consecutive network timeouts or ten minutes total abort an incomplete upload.
+- Uploads receive data outside the storage lock and write at most 16 KiB per lock acquisition. The Web UI supports cancellation, overwrite confirmation and retries. Books up to 200 MiB use 512 KiB chunks with a persisted offset and CRC32. Select the same file again to resume. Each chunk has its own timeout.
 - Opening a newly indexed book exposes its first 16 pages immediately and continues full-book pagination on the other CPU core. Rendering a page synchronously caches the next ready page, and background progress never triggers an E-Ink refresh by itself, so page turns within the ready range remain responsive.
 - The home screen is displayed before Wi-Fi starts. The station starts NTP when it receives an IP address. Weather requests wait for a valid clock within the network window. Clock, battery and weather updates redraw the header and home info card unless the page body also changes.
 - Serial logs report `first frame` (from entry to `app_main`), `input loop ready`, and `page turn` (from input dispatch to display completion, per successful same-book button batch). Memory samples show free bytes and the minimum free bytes for internal RAM and PSRAM at the first frame, library completion, first turn and every 20 turns.
 - Open Settings and press HOME to edit SSID/password on the device. With battery saving enabled, Wi-Fi turns off after boot-time sync/weather work and is restarted only for Wi-Fi settings, manual sync, or scheduled weather; the Web admin follows the same lifecycle.
-- Battery saving enables 40–160MHz dynamic frequency scaling and automatic tickless light sleep. After 30 seconds without input and once background work is idle, the device enters GPIO-wakeable light sleep with a 10-minute maintenance wake. Non-interactive reader status clocks update every 10 minutes, or every 30 minutes below 15% battery; automatic weather refresh is disabled below 15%.
+- Battery saving enables 40–160MHz dynamic frequency scaling and automatic tickless light sleep. After the selected idle interval (30, 60, 180 or 300 seconds, at least 120 seconds in the reading view) and once background work is idle, the device enters GPIO-wakeable light sleep with a 10-minute maintenance wake. Non-interactive reader status clocks update every 10 minutes, or every 30 minutes below 15% battery; automatic weather refresh is disabled below 15%.
 
 Current E-Ink wiring:
 

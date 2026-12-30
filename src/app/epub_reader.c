@@ -1,3 +1,4 @@
+#include "platform/file_commit.h"
 #include "app/epub_reader.h"
 
 #include <ctype.h>
@@ -8,24 +9,26 @@
 
 #ifdef ESP_PLATFORM
 #include "miniz.h"
+#include "esp_rom_crc.h"
+#include "esp_heap_caps.h"
 #else
 #include <zlib.h>
 #endif
 
 #define EPUB_MAX_ENTRY_SIZE (16U * 1024U * 1024U)
-#define EPUB_MAX_MANIFEST_ITEMS 256
 #define EPUB_PATH_MAX 512
 
 typedef struct {
     uint16_t method;
     uint32_t compressed_size;
     uint32_t uncompressed_size;
-    uint32_t local_offset;
+    uint32_t local_offset, crc;
 } zip_entry_t;
 
 typedef struct {
     char id[96];
     char href[EPUB_PATH_MAX];
+    struct nav *links;
 } manifest_item_t;
 
 static uint16_t read_le16(const unsigned char *p) {
@@ -64,36 +67,72 @@ static int zip_central_directory(FILE *file, uint32_t *offset, uint16_t *entries
     return -1;
 }
 
-static int zip_find_entry(FILE *file, const char *wanted, zip_entry_t *entry) {
+typedef struct {
+    char name[EPUB_PATH_MAX];
+    zip_entry_t entry;
+} zip_record_t;
+
+typedef struct {
+    FILE *file;
+    zip_record_t *rows;
+    size_t count;
+} zip_t;
+
+static void *table(size_t count, size_t size) {
+    if (!count || count > SIZE_MAX / size) return NULL;
+#ifdef ESP_PLATFORM
+    return heap_caps_calloc(count, size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+#else
+    return calloc(count, size);
+#endif
+}
+
+static int compare_record(const void *a, const void *b) {
+    return strcmp(((const zip_record_t *)a)->name, ((const zip_record_t *)b)->name);
+}
+
+static int zip_open(zip_t *zip, const char *path) {
     unsigned char header[46];
-    uint32_t central_offset;
-    uint16_t entry_count;
-    if (zip_central_directory(file, &central_offset, &entry_count) != 0 ||
-        fseek(file, (long)central_offset, SEEK_SET) != 0) return -1;
-    for (uint16_t i = 0; i < entry_count; i++) {
-        char name[EPUB_PATH_MAX];
-        uint16_t name_len;
-        uint16_t extra_len;
-        uint16_t comment_len;
-        if (fread(header, 1, sizeof(header), file) != sizeof(header) ||
-            read_le32(header) != 0x02014b50U) return -1;
-        name_len = read_le16(header + 28);
-        extra_len = read_le16(header + 30);
-        comment_len = read_le16(header + 32);
-        if (name_len >= sizeof(name)) {
-            if (fseek(file, (long)name_len + extra_len + comment_len, SEEK_CUR) != 0) return -1;
-            continue;
-        }
-        if (fread(name, 1, name_len, file) != name_len) return -1;
-        name[name_len] = '\0';
-        if (strcmp(name, wanted) == 0) {
-            entry->method = read_le16(header + 10);
-            entry->compressed_size = read_le32(header + 20);
-            entry->uncompressed_size = read_le32(header + 24);
-            entry->local_offset = read_le32(header + 42);
-            return 0;
-        }
-        if (fseek(file, (long)extra_len + comment_len, SEEK_CUR) != 0) return -1;
+    uint32_t offset;
+    uint16_t count;
+    FILE *f = fopen(path, "rb");
+    if (!f) return -1;
+    if (zip_central_directory(f, &offset, &count) || fseek(f, offset, SEEK_SET) ||
+        !(zip->rows = table(count, sizeof(*zip->rows)))) goto fail;
+    for (int i = 0; i < count; i++) {
+        zip_record_t *row = &zip->rows[i];
+        if (fread(header, 1, sizeof(header), f) != sizeof(header) ||
+            read_le32(header) != 0x02014b50U) goto fail;
+        size_t len = read_le16(header + 28);
+        if (!len || len >= sizeof(row->name) || fread(row->name, 1, len, f) != len ||
+            fseek(f, read_le16(header + 30) + read_le16(header + 32), SEEK_CUR)) goto fail;
+        row->entry = (zip_entry_t){read_le16(header+10), read_le32(header+20),
+                                  read_le32(header+24), read_le32(header+42), read_le32(header+16)};
+    }
+    qsort(zip->rows, count, sizeof(*zip->rows), compare_record);
+    zip->file = f;
+    zip->count = count;
+    return 0;
+fail:
+    free(zip->rows);
+    zip->rows = NULL;
+    fclose(f);
+    return -1;
+}
+
+static void zip_close(zip_t *zip) {
+    if (zip->file) fclose(zip->file);
+    free(zip->rows);
+}
+
+static int zip_find_entry(zip_t *zip, const char *name, zip_entry_t *entry) {
+    size_t lo = 0, hi = zip->count;
+    while (lo < hi) {
+        size_t mid = lo + (hi - lo)/2;
+        int cmp = strcmp(zip->rows[mid].name, name);
+        if (cmp == 0) { *entry = zip->rows[mid].entry; return 0; }
+        if (cmp < 0) lo = mid + 1;
+        else hi = mid;
     }
     return -1;
 }
@@ -118,14 +157,15 @@ static int inflate_raw(unsigned char *output, size_t output_size,
 #endif
 }
 
-static unsigned char *zip_read_entry(FILE *file, const char *name, size_t *size) {
+static unsigned char *zip_read_entry(zip_t *zip, const char *name, size_t *size) {
+    FILE *file = zip->file;
     unsigned char local[30];
     unsigned char *compressed = NULL;
     unsigned char *output = NULL;
     zip_entry_t entry;
     uint16_t name_len;
     uint16_t extra_len;
-    if (size == NULL || zip_find_entry(file, name, &entry) != 0 ||
+    if (size == NULL || zip_find_entry(zip, name, &entry) != 0 ||
         entry.uncompressed_size > EPUB_MAX_ENTRY_SIZE || entry.compressed_size > EPUB_MAX_ENTRY_SIZE ||
         fseek(file, (long)entry.local_offset, SEEK_SET) != 0 ||
         fread(local, 1, sizeof(local), file) != sizeof(local) ||
@@ -145,6 +185,11 @@ static unsigned char *zip_read_entry(FILE *file, const char *name, size_t *size)
     } else {
         goto fail;
     }
+#ifdef ESP_PLATFORM
+    if (esp_rom_crc32_le(0, output, entry.uncompressed_size) != entry.crc) goto fail;
+#else
+    if (crc32(0, output, entry.uncompressed_size) != entry.crc) goto fail;
+#endif
     output[entry.uncompressed_size] = '\0';
     *size = entry.uncompressed_size;
     free(compressed);
@@ -160,8 +205,9 @@ static int xml_attribute(const char *tag, const char *end, const char *name,
     size_t name_len = strlen(name);
     const char *p = tag;
     while (p != NULL && p < end) {
-        p = strstr(p, name);
-        if (p == NULL || p >= end) break;
+        p = memchr(p, name[0], (size_t)(end-p));
+        if (!p || (size_t)(end-p) <= name_len) break;
+        if (memcmp(p, name, name_len)) { p++; continue; }
         if ((p == tag || isspace((unsigned char)p[-1])) && p + name_len < end) {
             const char *q = p + name_len;
             while (q < end && isspace((unsigned char)*q)) q++;
@@ -353,7 +399,149 @@ static int tag_name_is(const char *tag, size_t len, const char *name, int *closi
 
 /* Preserve heading depth in the cached text so pagination and the
  * catalog see identical line boundaries on every reopen. */
-static int html_to_text(FILE *output, const unsigned char *html, size_t size) {
+typedef struct {
+    uint32_t offset;
+    char label[96];
+} toc_row_t;
+
+typedef struct nav {
+    toc_row_t item;
+    char anchor[96];
+    struct nav *next;
+} nav_t;
+
+static int by_id(const void *a, const void *b) {
+    return strcmp(((const manifest_item_t *)a)->id, ((const manifest_item_t *)b)->id);
+}
+
+static int by_path(const void *a, const void *b) {
+    return strcmp(((const manifest_item_t *)a)->href, ((const manifest_item_t *)b)->href);
+}
+
+static int by_offset(const void *a, const void *b) {
+    const toc_row_t *x = a, *y = b;
+    return (x->offset > y->offset) - (x->offset < y->offset);
+}
+
+static size_t tag_count(const char *p, const char *prefix) {
+    size_t count = 0;
+    while ((p = strstr(p, prefix))) { count++; p++; }
+    return count;
+}
+
+/* Resolve NAV/NCX links against the navigation document. Save byte positions,
+ * independent of font and display, alongside the extracted text. */
+static int read_nav(zip_t *zip, const char *path, int ncx, manifest_item_t *items, int count) {
+    size_t length;
+    char *xml = (char *)zip_read_entry(zip, path, &length);
+    if (!xml) return 0;
+    const char *p = xml, *end;
+    int depth = 0, found = 0;
+    char title[96] = "";
+    if (!ncx) {
+        const char *toc = strstr(xml, "epub:type=\"toc\"");
+        if (!toc) toc = strstr(xml, "epub:type='toc'");
+        if (toc) p = toc;
+    }
+    while ((p = strchr(p, '<')) && (end = strchr(p, '>'))) {
+        const char *tag = p + 1;
+        size_t size = (size_t)(end - tag);
+        int closing;
+        if (tag_name_is(tag, size, ncx ? "navPoint" : "ol", &closing)) {
+            if (!closing) depth++;
+            else if (depth) depth--;
+        } else if (!ncx && tag_name_is(tag, size, "nav", &closing) && closing && found) break;
+        else if (ncx && tag_name_is(tag, size, "text", &closing) && !closing) {
+            (void)xml_element_text(p, "<text", title, sizeof(title));
+        } else if (tag_name_is(tag, size, ncx ? "content" : "a", &closing) && !closing) {
+            manifest_item_t key = {0};
+            char href[EPUB_PATH_MAX];
+            if (!ncx) {
+                const char *stop = strstr(end, "</a>");
+                size_t used = 0;
+                int inside = 0;
+                for (const char *q = end+1; stop && q < stop && used+1 < sizeof(title); ++q) {
+                    if (*q == '<') inside = 1;
+                    else if (*q == '>') inside = 0;
+                    else if (!inside && *q != '\n' && *q != '\r') title[used++] = *q;
+                }
+                title[used] = 0;
+            }
+            if (*title && !xml_attribute(p, end, ncx ? "src" : "href", href, sizeof(href))) {
+                char *anchor = strchr(href, '#');
+                if (anchor) { *anchor++ = 0; percent_decode(anchor); }
+                if (!join_resource_path(path, href, key.href, sizeof(key.href))) {
+                    manifest_item_t *target = bsearch(&key, items, count, sizeof(*items), by_path);
+                    if (target) {
+                        nav_t *link = table(1, sizeof(*link));
+                        if (!link) { found = -1; break; }
+                        link->item.offset = UINT32_MAX;
+                        int pad = depth > 6 ? 10 : depth > 1 ? (depth-1)*2 : 0;
+                        snprintf(link->item.label, 96, "%*s%.*s", pad, "", 95-pad, title);
+                        utf8_remove_incomplete_tail(link->item.label);
+                        if (anchor) snprintf(link->anchor, sizeof(link->anchor), "%.95s", anchor);
+                        link->next = target->links;
+                        target->links = link;
+                        found++;
+                    }
+                }
+            }
+        }
+        p = end+1;
+    }
+    free(xml);
+    return found;
+}
+
+static int save_toc(const char *text, manifest_item_t *items, int count, int links) {
+    char path[528];
+    if (snprintf(path, sizeof(path), "%s.toc", text) >= (int)sizeof(path)) return -1;
+    if (!links) { remove(path); return 0; }
+    toc_row_t *rows = table(links, sizeof(*rows));
+    if (!rows) return -1;
+    int n = 0, rc = -1;
+    for (int i=0; i<count; i++)
+        for (nav_t *l=items[i].links; l; l=l->next)
+            if (l->item.offset != UINT32_MAX) rows[n++] = l->item;
+    qsort(rows, n, sizeof(*rows), by_offset);
+    file_commit_t tx;
+    if (!file_commit_begin(&tx, path)) {
+        if (fwrite(rows, sizeof(*rows), n, tx.file) == (size_t)n) rc = file_commit_finish(&tx);
+        else file_commit_abort(&tx);
+    }
+    free(rows);
+    return rc;
+}
+
+int epub_catalog(reader_book_slot_t *slot) {
+    char path[528];
+    snprintf(path, sizeof(path), "%s.toc", slot->content_path);
+    FILE *f = fopen(path, "rb");
+    if (!f) return 0;
+    toc_row_t row;
+    /* Some publishers ship only a cover link. Retain the richer HTML headings. */
+    if (slot->chapter_count > 1 && !fseek(f,0,SEEK_END) && ftell(f) <= (long)sizeof(row)) {
+        fclose(f);
+        return 0;
+    }
+    rewind(f);
+    int page = 0, count = 0;
+    while (fread(&row, sizeof(row), 1, f) == 1) {
+        if (row.offset >= slot->page_offsets[slot->page_count]) break;
+        if (!*row.label || row.label[95]) continue;
+        while (page+1 < slot->page_count && slot->page_offsets[page+1] <= row.offset) page++;
+        if (reader_reserve_index(slot, 0, count+1)) { fclose(f); return -1; }
+        slot->chapters[count].page = page;
+        memcpy(slot->chapters[count++].title, row.label, sizeof(row.label));
+    }
+    fclose(f);
+    if (count) slot->chapter_count = count;
+    return count;
+}
+
+
+static int html_to_text(FILE *output, const unsigned char *html, size_t size, nav_t *links) {
+    for (nav_t *l = links; l; l = l->next) l->item.offset = (uint32_t)ftell(output);
     size_t i = 0;
     int last_newline = 1;
     int suppressed = 0, whitespace = 0;
@@ -372,6 +560,14 @@ static int html_to_text(FILE *output, const unsigned char *html, size_t size) {
                 last_newline = 1;
             }
             const char *tag = (const char *)html + i + 1;
+            if (links && !suppressed && tag[0] != '/') {
+                char id[96];
+                if (!xml_attribute(tag, (const char *)html + end, "id", id, sizeof(id)) ||
+                    !xml_attribute(tag, (const char *)html + end, "name", id, sizeof(id))) {
+                    for (nav_t *l=links; l; l=l->next)
+                        if (*l->anchor && !strcmp(l->anchor, id)) l->item.offset = (uint32_t)ftell(output);
+                }
+            }
             if (!suppressed && end >= i + 3 && (tag[0] == 'h' || tag[0] == 'H') &&
                 tag[1] >= '1' && tag[1] <= '6' &&
                 (tag[2] == '>' || isspace((unsigned char)tag[2]))) {
@@ -412,11 +608,13 @@ static int html_to_text(FILE *output, const unsigned char *html, size_t size) {
 int epub_extract_text(const char *epub_path, const char *text_path,
                       epub_metadata_t *metadata) {
     manifest_item_t *manifest = NULL;
-    char (*spine)[96] = NULL;
+    manifest_item_t **spine = NULL;
+    char nav[512] = "", ncx[512] = "";
+    file_commit_t tx = {0};
     char opf_path[EPUB_PATH_MAX];
     unsigned char *container = NULL;
     unsigned char *opf = NULL;
-    FILE *archive = NULL;
+    zip_t archive = {0};
     FILE *output = NULL;
     size_t size;
     int manifest_count = 0;
@@ -425,12 +623,8 @@ int epub_extract_text(const char *epub_path, const char *text_path,
     int result = -1;
     if (epub_path == NULL || text_path == NULL || metadata == NULL) return -1;
     memset(metadata, 0, sizeof(*metadata));
-    manifest = calloc(EPUB_MAX_MANIFEST_ITEMS, sizeof(*manifest));
-    spine = calloc(EPUB_MAX_MANIFEST_ITEMS, sizeof(*spine));
-    if (manifest == NULL || spine == NULL) goto cleanup;
-    archive = fopen(epub_path, "rb");
-    if (archive == NULL) goto cleanup;
-    container = zip_read_entry(archive, "META-INF/container.xml", &size);
+    if (zip_open(&archive, epub_path)) goto cleanup;
+    container = zip_read_entry(&archive, "META-INF/container.xml", &size);
     if (container == NULL) goto cleanup;
     {
         const char *rootfile = strstr((const char *)container, "<rootfile ");
@@ -440,68 +634,86 @@ int epub_extract_text(const char *epub_path, const char *text_path,
         percent_decode(opf_path);
         normalize_zip_path(opf_path, sizeof(opf_path));
     }
-    opf = zip_read_entry(archive, opf_path, &size);
+    opf = zip_read_entry(&archive, opf_path, &size);
     if (opf == NULL) goto cleanup;
     (void)xml_element_text((const char *)opf, "<dc:title", metadata->title, sizeof(metadata->title));
     (void)xml_element_text((const char *)opf, "<dc:creator", metadata->author, sizeof(metadata->author));
     utf8_remove_incomplete_tail(metadata->title);
     utf8_remove_incomplete_tail(metadata->author);
-    {
-        const char *p = (const char *)opf;
-        while (manifest_count < EPUB_MAX_MANIFEST_ITEMS && (p = strstr(p, "<item")) != NULL) {
-            const char *end = strchr(p, '>');
-            if (end == NULL) break;
-            if (strncmp(p, "<itemref", 8) != 0 &&
-                xml_attribute(p, end, "id", manifest[manifest_count].id,
-                              sizeof(manifest[manifest_count].id)) == 0 &&
-                xml_attribute(p, end, "href", manifest[manifest_count].href,
-                              sizeof(manifest[manifest_count].href)) == 0) manifest_count++;
-            p = end + 1;
-        }
+    const char *xml = (const char *)opf, *p = xml, *end;
+    size_t capacity = tag_count(xml, "<item") - tag_count(xml, "<itemref");
+    manifest = table(capacity, sizeof(*manifest));
+    spine = table(tag_count(xml, "<itemref"), sizeof(*spine));
+    if (!manifest || !spine) goto cleanup;
+    while ((p = strstr(p, "<item"))) {
+        if (!strncmp(p, "<itemref", 8)) { p += 8; continue; }
+        if (!(end = strchr(p, '>')) || (size_t)manifest_count >= capacity) goto cleanup;
+        manifest_item_t *item = &manifest[manifest_count++];
+        char href[512], props[96] = "", type[96] = "";
+        if (xml_attribute(p,end,"id",item->id,sizeof(item->id)) ||
+            xml_attribute(p,end,"href",href,sizeof(href)) ||
+            join_resource_path(opf_path, href, item->href, sizeof(item->href))) goto cleanup;
+        (void)xml_attribute(p,end,"properties",props,sizeof(props));
+        (void)xml_attribute(p,end,"media-type",type,sizeof(type));
+        if (strstr(props,"nav")) strcpy(nav, item->href);
+        if (strstr(type,"ncx")) strcpy(ncx, item->href);
+        p = end + 1;
     }
-    {
-        const char *p = (const char *)opf;
-        while (spine_count < EPUB_MAX_MANIFEST_ITEMS && (p = strstr(p, "<itemref")) != NULL) {
-            const char *end = strchr(p, '>');
-            if (end == NULL) break;
-            if (xml_attribute(p, end, "idref", spine[spine_count], sizeof(spine[spine_count])) == 0) spine_count++;
-            p = end + 1;
-        }
+    qsort(manifest, manifest_count, sizeof(*manifest), by_path);
+    int links = *nav ? read_nav(&archive,nav,0,manifest,manifest_count) : 0;
+    if (!links && *ncx) links = read_nav(&archive,ncx,1,manifest,manifest_count);
+    if (links < 0) goto cleanup;
+    qsort(manifest, manifest_count, sizeof(*manifest), by_id);
+    p = xml;
+    while ((p = strstr(p, "<itemref"))) {
+        manifest_item_t key = {0};
+        if (!(end = strchr(p, '>')) || xml_attribute(p,end,"idref",key.id,sizeof(key.id))) goto cleanup;
+        manifest_item_t *item = bsearch(&key,manifest,manifest_count,sizeof(*manifest),by_id);
+        if (!item) { result = EPUB_MISSING_SECTION; goto cleanup; }
+        spine[spine_count++] = item;
+        p = end+1;
     }
-    output = fopen(text_path, "wb");
-    if (output == NULL) goto cleanup;
-    for (int i = 0; i < spine_count; i++) {
-        const char *href = NULL;
-        char resource_path[EPUB_PATH_MAX];
-        unsigned char *html;
-        for (int j = 0; j < manifest_count; j++) {
-            if (strcmp(manifest[j].id, spine[i]) == 0) { href = manifest[j].href; break; }
+    if (!spine_count || file_commit_begin(&tx, text_path)) goto cleanup;
+    output = tx.file;
+    for (int i=0; i<spine_count; i++) {
+        unsigned char *html = zip_read_entry(&archive, spine[i]->href, &size);
+        if (!html || !size) {
+            zip_entry_t entry;
+            result = zip_find_entry(&archive,spine[i]->href,&entry) ?
+                EPUB_MISSING_SECTION : EPUB_INVALID_SECTION;
+            free(html);
+            goto cleanup;
         }
-        if (href == NULL || join_resource_path(opf_path, href, resource_path, sizeof(resource_path)) != 0) continue;
-        html = zip_read_entry(archive, resource_path, &size);
-        if (html == NULL) continue;
-        int ok = html_to_text(output, html, size) == 0;
-        written_sections++;
+        int ok = html_to_text(output,html,size,spine[i]->links) == 0;
         free(html);
         if (!ok || fputc('\n', output) == EOF) goto cleanup;
+        written_sections++;
     }
-    if (written_sections > 0 && fflush(output) == 0) result = 0;
+    if (written_sections == spine_count && !save_toc(text_path,manifest,manifest_count,links) &&
+        !file_commit_finish(&tx)) {
+        metadata->sections = written_sections;
+        result = 0;
+    }
 cleanup:
+    for (int i=0; i<manifest_count; i++) {
+        nav_t *l = manifest[i].links;
+        while (l) { nav_t *next = l->next; free(l); l = next; }
+    }
     free(manifest);
     free(spine);
     free(container);
     free(opf);
-    if (output != NULL && fclose(output) != 0) result = -1;
-    if (archive != NULL) fclose(archive);
-    if (result != 0) remove(text_path);
+    if (tx.file) file_commit_abort(&tx);
+    zip_close(&archive);
     return result;
 }
 
 int epub_images(const char *path, int index, unsigned char **data, size_t *length) {
     if (!path || index < 0 || (data && !length)) return 0;
     if (data) *data = NULL;
-    FILE *f = fopen(path, "rb");
-    if (!f) return 0;
+    zip_t zip = {0};
+    zip_t *f = &zip;
+    if (zip_open(f, path)) return 0;
     size_t n;
     int count = 0;
     char opf_path[EPUB_PATH_MAX], cover[96] = "";
@@ -543,6 +755,6 @@ int epub_images(const char *path, int index, unsigned char **data, size_t *lengt
 done:
     free(opf);
     free(container);
-    fclose(f);
+    zip_close(f);
     return count;
 }

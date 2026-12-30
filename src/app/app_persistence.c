@@ -108,6 +108,8 @@ void app_persistence_capture_settings(const app_state_t *app, app_persisted_stat
     snapshot->reader_refresh_mode = app->reader_refresh_mode;
     snapshot->wifi_connected = app->wifi_connected;
     snapshot->weather_city_index = app->weather_city_index;
+    snapshot->sleep_index = app->sleep_index;
+    snapshot->goal_index = app->goal_index;
     snapshot->power_saving_enabled = app->power_saving_enabled;
     snapshot->bookshelf_layout = app->bookshelf_layout;
     snapshot->bluetooth_enabled = app->bluetooth_enabled;
@@ -148,6 +150,8 @@ int app_persistence_apply(app_state_t *app, const app_persisted_state_t *snapsho
     app->reader_refresh_mode = clamp_int(snapshot->reader_refresh_mode, 0, 2);
     app->wifi_connected = normalize_bool(snapshot->wifi_connected);
     app->weather_city_index = clamp_int(snapshot->weather_city_index, 0, APP_PERSISTENCE_CITY_COUNT - 1);
+    app->sleep_index = snapshot->sleep_index & 3;
+    app->goal_index = snapshot->goal_index & 3;
     app->power_saving_enabled = normalize_bool(snapshot->power_saving_enabled);
     app->bookshelf_layout = clamp_int(snapshot->bookshelf_layout, 0, 1);
     app->bluetooth_enabled = normalize_bool(snapshot->bluetooth_enabled);
@@ -318,7 +322,7 @@ int app_persistence_encode(const app_persisted_state_t *snapshot, char *buffer, 
         written += extra;
     }
     int styles = snprintf(buffer + written, buffer_size - (size_t)written,
-                          "options=%d,%d,%d,%d,%d,%d\n", snapshot->paragraph_gap,
+                          "habits=%d,%d\noptions=%d,%d,%d,%d,%d,%d\n", snapshot->sleep_index, snapshot->goal_index, snapshot->paragraph_gap,
                           snapshot->hide_header, snapshot->hide_footer, snapshot->progress_bar,
                           snapshot->screensaver, snapshot->deep_sleep);
     if (styles < 0 || (size_t)styles >= buffer_size - (size_t)written) return -1;
@@ -500,6 +504,12 @@ parsed_ok:
                    &parsed.dictionary_enabled, &extra) == 1) {
             consumed += extra;
         }
+    }
+    if (!strncmp(buffer + consumed, "habits=", 7)) {
+        int extra = 0;
+        if (sscanf(buffer+consumed,"habits=%1d,%1d\n%n",&parsed.sleep_index,&parsed.goal_index,&extra)!=2 ||
+            parsed.sleep_index>3 || parsed.goal_index>3) return -1;
+        consumed += extra;
     }
     if (!strncmp(buffer + consumed, "options=", 8)) {
         int extra = 0;

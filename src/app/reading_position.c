@@ -1,3 +1,4 @@
+#include "app/notes.h"
 #include "app/reading_stats.h"
 #include "app/reading_position.h"
 #include "app/shelf.h"
@@ -16,6 +17,8 @@ void reading_history_init(const char *directory) {
     history_dir = directory;
     shelf_init(directory);
     reading_stats_init(directory);
+    notes_init(directory);
+    search_history_init(directory);
 }
 
 int reading_encode(const reading_record_t *r, char *buffer, size_t size) {

@@ -34,6 +34,12 @@ static void file_browser_draw_icon(gfx_framebuffer_t *fb, int x, int y, int dire
     }
 }
 
+static const char *open_error(int code) {
+    if (code==3) return "EPUB 章节文件缺失";
+    if (code==4) return "EPUB 章节解压或校验失败";
+    return "打开失败，请检查存储卡";
+}
+
 void ui_page_file_browser(gfx_framebuffer_t *fb, const app_state_t *app, const font_t *font) {
     const int visible_rows = 8;
     const int row_height = 78;
@@ -98,7 +104,7 @@ void ui_page_file_browser(gfx_framebuffer_t *fb, const app_state_t *app, const f
         snprintf(footer, sizeof(footer), "HOME 打开   BACK 返回    %d / %d",
                  count ? start / visible_rows + 1 : 0, (count + visible_rows - 1) / visible_rows);
         font_draw_text_aligned_builtin(14, fb, 12, 768, 456,
-                                       app->file_browser_error ? "打开失败" : footer, FONT_ALIGN_CENTER, GFX_BLACK);
+                                       app->file_browser_error ? open_error(app->file_browser_error) : footer, FONT_ALIGN_CENTER, GFX_BLACK);
     }
 }
 
@@ -301,7 +307,7 @@ void ui_page_bookshelf(gfx_framebuffer_t *fb, const app_state_t *app, const font
         font_draw_text_builtin(14, fb, 20, 38, label, GFX_BLACK);
     }
     if (app->reader_open_error)
-        font_draw_text_builtin(14, fb, 20, 38, "打开失败，请查看存储卡", GFX_BLACK);
+        font_draw_text_builtin(14, fb, 20, 38, open_error(app->reader_open_error), GFX_BLACK);
     if (display_count == 0) {
         if (app->reader_library_loading) {
             font_draw_text_aligned_builtin(20, fb, 24, 360, 432,

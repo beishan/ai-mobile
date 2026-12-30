@@ -274,6 +274,21 @@ void font_draw_ellipsis(const font_face_t *font, gfx_framebuffer_t *fb, int x, i
     font_draw_text(font, fb, x + used, y, ellipsis, color);
 }
 
+/* UI task only. The keyword is borrowed for the duration of one reader draw. */
+static const char *highlight;
+void font_highlight(const char *keyword) { highlight = keyword && *keyword ? keyword : NULL; }
+
+static void underline(gfx_framebuffer_t *fb, const unsigned char *before, size_t *left,
+                      size_t consumed, int x, int bottom, int width) {
+    if (!highlight) return;
+    size_t n = strlen(highlight);
+    if (!strncmp((const char *)before,highlight,n)) *left = n;
+    if (*left) {
+        gfx_fill_rect(fb,x,bottom,width,2,GFX_BLACK);
+        *left = *left > consumed ? *left-consumed : 0;
+    }
+}
+
 void font_draw_text_box_spaced(const font_face_t *font, gfx_framebuffer_t *fb, int x, int y, int width, int height, const char *text, int line_height, gfx_color_t color) {
     const unsigned char *cursor = (const unsigned char *)text;
     int line_x = x;
@@ -284,6 +299,7 @@ void font_draw_text_box_spaced(const font_face_t *font, gfx_framebuffer_t *fb, i
     if (line_height < font->size) {
         line_height = font->size;
     }
+    size_t left = 0;
     while (*cursor != '\0' && line_y + font->size <= y + height) {
         const unsigned char *before = cursor;
         uint32_t cp;
@@ -304,6 +320,7 @@ void font_draw_text_box_spaced(const font_face_t *font, gfx_framebuffer_t *fb, i
         char tmp[5] = {0};
         int len = (int)(cursor - before);
         memcpy(tmp, before, (size_t)len);
+        underline(fb,before,&left,len,line_x,line_y+font->size,advance);
         font_draw_text(font, fb, line_x, line_y, tmp, color);
         line_x += advance;
     }
@@ -1093,7 +1110,9 @@ static void font_draw_text_box_spaced_external(const external_font_t *efont, int
         line_height = glyph_height;
     }
     if (efont->data == NULL && (stream = external_font_cached_stream(efont)) == NULL) return;
+    size_t left = 0;
     while (*cursor != '\0' && line_y + glyph_height <= y + height) {
+        const unsigned char *before = cursor;
         uint32_t cp;
         int advance;
 
@@ -1113,6 +1132,7 @@ static void font_draw_text_box_spaced_external(const external_font_t *efont, int
         if (line_y + glyph_height > y + height) {
             break;
         }
+        underline(fb,before,&left,(size_t)(cursor-before),line_x,line_y+glyph_height,advance);
         draw_external_glyph_raw(efont, stream, fb, cp, line_x, line_y, color);
         line_x += advance;
     }

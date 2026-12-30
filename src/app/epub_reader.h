@@ -2,6 +2,9 @@
 #define EPUB_READER_H
 
 #include <stddef.h>
+#include "app/reader_index.h"
+enum { EPUB_MISSING_SECTION = -2, EPUB_INVALID_SECTION = -3 };
+int epub_catalog(reader_book_slot_t *slot);
 
 /* Cache-only, zero-width markers for h1 through h6. */
 #define EPUB_HEADING_BASE 0x10
@@ -13,6 +16,7 @@ static inline int epub_heading_depth(unsigned cp) {
 typedef struct {
     char title[160];
     char author[64];
+    int sections;
 } epub_metadata_t;
 
 /* JPEG resources in manifest order, with a declared cover first.
