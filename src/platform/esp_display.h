@@ -15,6 +15,7 @@ typedef struct {
     int previous_frame_valid;
     int hardware_ready;
     int energy_saving_level;
+    int reading_mode; /* 0 for general UI, 1..3 for reading */
     spi_device_handle_t spi;
     epd_controller_t controller;
 } esp_display_t;

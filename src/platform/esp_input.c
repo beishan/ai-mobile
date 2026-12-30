@@ -66,6 +66,19 @@ static int esp_input_scan_button(esp_input_t *input, app_button_t *button) {
                          BUTTONS[i].name, BUTTONS[i].pin);
                 return 1;
             }
+        } else if (BUTTONS[i].button == APP_BUTTON_UP || BUTTONS[i].button == APP_BUTTON_DOWN) {
+            input_debounce_event_t event = input_debounce_update_hold(
+                &input->debounce[i], pressed, 500 / ESP_BUTTON_POLL_MS);
+            if (event == INPUT_DEBOUNCE_SHORT_PRESS) {
+                *button = BUTTONS[i].button;
+                return 1;
+            }
+            if (event == INPUT_DEBOUNCE_LONG_PRESS ||
+                (pressed && input->debounce[i].long_emitted &&
+                 (input->debounce[i].held_samples - 500 / ESP_BUTTON_POLL_MS) % (400 / ESP_BUTTON_POLL_MS) == 0)) {
+                *button = BUTTONS[i].button == APP_BUTTON_UP ? APP_BUTTON_UP_HOLD : APP_BUTTON_DOWN_HOLD;
+                return 1;
+            }
         } else {
             int event = input_debounce_update(&input->debounce[i], pressed);
             if (input->debounce[i].debounced_pressed != was_pressed) {
@@ -162,7 +175,8 @@ int esp_input_poll_button_batch(esp_input_t *input, app_button_t *button,
         if (xQueueReceive(input->event_queue, button, 0) != pdTRUE) {
             return 0;
         }
-        if (*button == APP_BUTTON_UP || *button == APP_BUTTON_DOWN) {
+        if (*button == APP_BUTTON_UP || *button == APP_BUTTON_DOWN ||
+            *button == APP_BUTTON_UP_HOLD || *button == APP_BUTTON_DOWN_HOLD) {
             while (xQueuePeek(input->event_queue, &queued, 0) == pdTRUE &&
                    queued == *button) {
                 if (xQueueReceive(input->event_queue, &queued, 0) != pdTRUE) {

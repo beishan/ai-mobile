@@ -12,7 +12,7 @@
 static const char *TAG = "reader_tasks";
 
 #define SD_LIBRARY_TASK_STACK_SIZE 12288
-#define READER_PAGINATION_TASK_STACK_SIZE 6144
+#define READER_PAGINATION_TASK_STACK_SIZE 10240
 #define PAGE_PREFETCH_TASK_STACK_SIZE 4096
 
 static TaskHandle_t page_prefetch_task_handle;

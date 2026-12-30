@@ -26,6 +26,8 @@ typedef enum {
     APP_BUTTON_HOME,
     APP_BUTTON_DOWN,
     APP_BUTTON_BACK,
+    APP_BUTTON_UP_HOLD,
+    APP_BUTTON_DOWN_HOLD,
     APP_BUTTON_POWER_LONG
 } app_button_t;
 
@@ -63,6 +65,13 @@ typedef struct {
     int home_selection;
     int bookshelf_selection;
     int bookshelf_layout;
+    int shelf_filter, shelf_sort, shelf_menu_open, shelf_menu_row;
+    unsigned int shelf_revision;
+    int reader_from_files;
+    int jump_open, jump_kind, jump_digit, jump_value;
+    int return_valid;
+    reading_mark_t return_position;
+    int manual_refresh;
     int file_browser_selection;
     int file_browser_error;
     int reader_library_loading;
@@ -160,6 +169,8 @@ typedef struct {
 } app_state_t;
 
 void app_init(app_state_t *app);
+int app_jump_limit(const app_state_t *app);
+void app_continue_reading(app_state_t *app);
 /* Reconcile saved reading state with the books currently indexed from SD. */
 void app_sync_reader_library(app_state_t *app);
 /* Apply a deferred reader layout change after leaving the reader settings page. */

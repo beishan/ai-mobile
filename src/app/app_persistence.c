@@ -1,4 +1,5 @@
 #include "app/reading_position.h"
+#include "app/shelf.h"
 #include "platform/file_commit.h"
 #include "app/app_persistence.h"
 #include "app/reader_library.h"
@@ -142,6 +143,10 @@ int app_persistence_apply(app_state_t *app, const app_persisted_state_t *snapsho
     return app_persistence_apply_progress(app, snapshot);
 }
 
+static int matches_id(int book, uint32_t id) {
+    return id && (reader_library_book_id(book) == id || reader_library_legacy_id(book) == id);
+}
+
 int app_persistence_apply_progress(app_state_t *app, const app_persisted_state_t *snapshot) {
     if (app == NULL || snapshot == NULL || snapshot->version != APP_PERSISTENCE_VERSION) {
         return -1;
@@ -153,7 +158,7 @@ int app_persistence_apply_progress(app_state_t *app, const app_persisted_state_t
         int saved = -1;
         uint32_t current_id = reader_library_book_id(i);
         for (int j = 0; j < APP_BOOK_COUNT; j++) {
-            if (current_id != 0 && snapshot->book_ids[j] == current_id) {
+            if (current_id && matches_id(i, snapshot->book_ids[j])) {
                 saved = j;
                 break;
             }
@@ -177,14 +182,14 @@ int app_persistence_apply_progress(app_state_t *app, const app_persisted_state_t
     if (snapshot->current_book >= 0 && snapshot->current_book < APP_BOOK_COUNT) {
         uint32_t wanted = snapshot->book_ids[snapshot->current_book];
         for (int i = 0; i < reader_library_book_count(); i++) {
-            if ((wanted != 0 && reader_library_book_id(i) == wanted) ||
+            if ((matches_id(i, wanted)) ||
                 (wanted == 0 && i == snapshot->current_book)) app->current_book = i;
         }
     }
     if (snapshot->recent_book >= 0 && snapshot->recent_book < APP_BOOK_COUNT) {
         uint32_t wanted = snapshot->book_ids[snapshot->recent_book];
         for (int i = 0; i < reader_library_book_count(); i++) {
-            if ((wanted != 0 && reader_library_book_id(i) == wanted) ||
+            if ((matches_id(i, wanted)) ||
                 (wanted == 0 && i == snapshot->recent_book)) app->recent_book = i;
         }
     }
@@ -193,7 +198,7 @@ int app_persistence_apply_progress(app_state_t *app, const app_persisted_state_t
         uint32_t id = reader_library_book_id(i);
         if (!id || id == snapshot->reading.id) continue;
         for (int j = 0; j < APP_BOOK_COUNT; j++) {
-            if (id == snapshot->book_ids[j]) {
+            if (matches_id(i, snapshot->book_ids[j])) {
                 reading_import_legacy(id, snapshot->book_current_pages[j],
                                       snapshot->book_bookmark_pages[j]);
                 break;
@@ -204,14 +209,17 @@ int app_persistence_apply_progress(app_state_t *app, const app_persisted_state_t
         ? app->book_current_pages[app->current_book] : 0;
     if (snapshot->reading.id) {
         for (int i = 0; i < reader_library_book_count(); i++) {
-            if (reader_library_book_id(i) != snapshot->reading.id) continue;
+            if (!matches_id(i, snapshot->reading.id)) continue;
             app->current_book = app->recent_book = i;
             app->reading = snapshot->reading;
+            app->reading.id = reader_library_book_id(i);
             reading_resume(app);
             break;
         }
     }
     app->bookshelf_selection = app->current_book;
+    shelf_restore_active(app);
+    shelf_rebuild(app, app->current_book);
     return 0;
 }
 

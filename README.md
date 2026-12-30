@@ -26,7 +26,7 @@ make test
 make test-external-font
 ```
 
-The reader tests create an isolated library with over 100 files and a 2,500-chapter novel. They check delayed progress restoration, font changes, bookmark navigation, snapshot migration and interrupted file replacement.
+The reader tests build isolated libraries of 100, 500 and 1,000 books. A 55,000-page fixture covers cache recovery, resuming from an interrupted index, jumps and late chapters. Other tests cover bookmarks, renamed and replaced files, sorting, recent books and simulated upload stalls.
 
 Use `make test-panels` to run just the display tests. It compiles the same
 window and controller tests for both panels and checks HINK text rendering.
@@ -49,8 +49,8 @@ PPM export simulator:
 
 Controls:
 
-- `w` / Up: up or previous item.
-- `s` / Down: down or next item.
+- Use `w` or Up to move up. Use `s` or Down to move down.
+- Use uppercase `W` and `S` in the terminal simulator or Page Up and Page Down in SDL to simulate a held arrow key.
 - `h`, Space, or Enter: home/select.
 - `b` or Esc: back.
 - `p` or Backspace: power.
@@ -61,9 +61,11 @@ The headless simulator writes the latest 480 x 800 frame to `out/frame.ppm`.
 ## Current Modules
 
 - Home: six app entries, `阅读 / 文件 / 天气 / 日历 / 英语 / 设置`.
-- Files: browses `/sdcard`, enters folders, returns to parent folders, and opens selected UTF-8 `.txt` files in the reader.
-- The bookshelf shows nine TXT or EPUB books per screen. Move past the last item to reach the next screen. The first nine books get startup previews. Later books load their text and page index when opened.
-- Press HOME in the reader to open the menu. Add or remove a bookmark on the current page, or open `我的书签` to choose from up to eight bookmarks per book. HOME jumps to the selected bookmark, a short POWER press removes it and BACK closes the list.
+- Files lists directories and opens TXT or EPUB files. BACK from a book returns to the same file selection. The device starts at `/sdcard`, and the simulators use `assets/books`.
+- The bookshelf shows nine books per screen. Hold an arrow to move a screen at a time. Short POWER opens shelf management. HOME cycles the selected option and BACK closes the menu. Choose a sort or filter, mark favorites or enable startup resume. Recent reading shows up to ten available books.
+- Short POWER on the home page continues the latest available shelf book. Long POWER still saves and sleeps on the device.
+- Press HOME in the reader to open the catalog, manage up to eight bookmarks, change settings, jump by percentage, page or chapter, return to a previous position or request a full refresh. In the bookmark list, HOME jumps and short POWER removes the selected bookmark.
+- In the jump dialog, short POWER chooses a unit. UP increases the value, DOWN decreases it, and holding either arrow changes the step by a factor of ten. HOME confirms and BACK cancels. Jumping becomes available when full pagination finishes.
 - The version 4 snapshot holds settings and the active reading record. The simulators use `out/app_state.txt` and the ESP32 uses NVS. When switching books, the reader archives the previous record by book ID in `out/` or `/sdcard/.ai_mobile/`. Versions 1 through 3 remain readable.
 - Web uploads, SD snapshots and index files use a staged write. The reader flushes the new file before replacing the destination. On recovery it restores a missing destination from `.ai-old` and discards uncommitted `.ai-part` files.
 - Back: the dedicated BACK key returns to the parent page; POWER long press saves app state and requests display sleep.
@@ -132,14 +134,16 @@ pio device monitor -e esp32-n16r8
 - `src/platform/esp_input.c` scans BACK/POWER/UP/HOME/DOWN in a dedicated 20ms FreeRTOS task, applies 40ms debounce, and queues events while E-Ink refresh blocks the UI loop.
 - `src/platform/esp_sd.c` mounts a FAT-formatted SPI SD card at `/sdcard`; startup indexes alphabetically sorted `.txt` and `.epub` files from `/sdcard/books`.
 - POWER long press is detected after 1200ms, synchronously saves reading state, sleeps the active panel, stops Wi-Fi/Web services, and enters GPIO-wakeable light sleep.
-- `src/app/reader_library.c` indexes SD TXT and EPUB files used by the bookshelf and reader. EPUB package metadata and spine-ordered XHTML are extracted into a hidden SD cache. Page offsets and chapter titles grow on demand in PSRAM. The startup cache skips indexes larger than 2,048 pages or 128 chapters. Such indexes are rebuilt when needed.
+- `src/app/reader_library.c` indexes TXT and EPUB files. Per-book `.idx` files under `/sdcard/.ai_mobile/indexes` or `out/indexes` store variable-length offset and chapter tables. The first nine books get previews. Large indexes load when selected. Background work saves checkpoints at 2,048 pages and each doubling thereafter. Corrupt indexes are rebuilt and a successful directory scan removes obsolete indexes.
+- `shelf.dat` holds favorites, first-seen order, reading times, progress and the startup resume preference. Books imported in one scan use modification time to break ties. Sort and filter choices last for the session.
 - `src/app/app_persistence.c` captures durable app state into a versioned text payload, with simulator file save/load wired through `out/app_state.txt` and ESP32 NVS save/load wired through the `reader/app_state` key.
 - The desktop simulators load TXT and EPUB files from `assets/books/realbook`; no built-in book-text fallback is provided.
 - Text sources may use form-feed (`\f`) for explicit page breaks; plain text without page breaks is split automatically on UTF-8-safe boundaries.
 - The 480 x 800 UI framebuffer is allocated from PSRAM instead of the ESP-IDF main-task stack.
 - The SSD1677 display layer keeps a 48,000-byte previous-frame cache in PSRAM and derives one byte-aligned dirty rectangle from actual framebuffer differences. Unchanged frames are skipped, small changes use one differential partial refresh, and generic UI changes covering at least 70% of the panel use a full refresh. Entering the reader and turning text pages explicitly use a partial refresh for the reader area; the cumulative ghosting limit still promotes an occasional update to a full refresh.
-- Partial refreshes are counted globally by the display driver. A full refresh clears ghosting after either 24 consecutive partial updates or roughly 12 screenfuls of cumulative updated area. Reader pages therefore normally remain partial for about 12 page turns; adjust `ESP_EPD_PARTIAL_REFRESH_LIMIT` or `ESP_EPD_PARTIAL_AREA_SCREENS` in `esp_board_config.h` if the panel needs a different interval.
-- TXT/EPUB pagination follows the selected font size/family, line spacing, margins, indentation, and bold width. The reader uses path and size to identify a book across shelf reordering. It restores the page containing the saved byte position after a layout change. A saved position beyond the preview remains pending until pagination completes. Renaming a file or changing its size gives it a new ID.
+- Reader refresh limits for clear, balanced and fast modes are 5/12/24 updates on SSD1677 and 5/10/20 on HINK. The area budget can trigger an earlier full refresh. Adjust the count limits in `src/platform/reading_refresh.h` after measuring actual ghosting.
+- The reader matches content across moves and renames and migrates older path-and-size records. For large files it caches a fingerprint using size, modification time and three samples. Web replacement invalidates the hint. An offline edit that leaves all those inputs unchanged can require clearing the affected `.fid` and `.idx` files. Identical copies on one shelf use path information to distinguish them.
+- Uploads receive data outside the storage lock and write at most 16 KiB per lock acquisition. The web UI allows cancellation. Three consecutive network timeouts or ten minutes total abort an incomplete upload.
 - Opening a newly indexed book exposes its first 16 pages immediately and continues full-book pagination on the other CPU core. Rendering a page synchronously caches the next ready page, and background progress never triggers an E-Ink refresh by itself, so page turns within the ready range remain responsive.
 - The home screen is displayed before Wi-Fi starts. The station starts NTP when it receives an IP address. Weather requests wait for a valid clock within the network window. Clock, battery and weather updates redraw the header and home info card unless the page body also changes.
 - Serial logs report `first frame` (from entry to `app_main`), `input loop ready`, and `page turn` (from input dispatch to display completion, per successful same-book button batch). Memory samples show free bytes and the minimum free bytes for internal RAM and PSRAM at the first frame, library completion, first turn and every 20 turns.

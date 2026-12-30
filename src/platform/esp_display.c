@@ -1,4 +1,5 @@
 #include "platform/esp_display.h"
+#include "platform/reading_refresh.h"
 
 #include <limits.h>
 #include <stddef.h>
@@ -135,6 +136,7 @@ void esp_display_init(esp_display_t *display) {
     display->previous_frame_valid = 0;
     display->hardware_ready = 0;
     display->energy_saving_level = 0;
+    display->reading_mode = 0;
     display->spi = NULL;
     ESP_LOGI(TAG, "display adapter initialized for %s controller=%s framebuffer=%dx%d",
              ESP_EPD_PANEL_NAME,
@@ -353,7 +355,9 @@ static int present_window(esp_display_t *display, const gfx_framebuffer_t *fb,
         uint32_t update_area = (uint32_t)ui.width * (uint32_t)ui.height;
         int refresh_limit = ESP_EPD_PARTIAL_REFRESH_LIMIT;
         int area_screens = ESP_EPD_PARTIAL_AREA_SCREENS;
-        if (display->energy_saving_level >= 2) {
+        if (display->reading_mode) {
+            refresh_limit = reading_refresh_limit(display->reading_mode - 1) - 1;
+        } else if (display->energy_saving_level >= 2) {
             refresh_limit *= 2;
             area_screens *= 2;
         }

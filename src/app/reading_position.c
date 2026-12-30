@@ -1,4 +1,5 @@
 #include "app/reading_position.h"
+#include "app/shelf.h"
 #include "app/reader_library.h"
 #include "platform/file_commit.h"
 #include "platform/storage_io.h"
@@ -12,6 +13,7 @@ static const char *history_dir;
 
 void reading_history_init(const char *directory) {
     history_dir = directory;
+    shelf_init(directory);
 }
 
 int reading_encode(const reading_record_t *r, char *buffer, size_t size) {
@@ -45,11 +47,11 @@ int reading_decode(reading_record_t *r, const char *buffer) {
 }
 
 /* The active record lives in the main snapshot. Archive it on book changes. */
-static int history_file(reading_record_t *record, uint32_t id, int save) {
+static int history_copy(reading_record_t *record, uint32_t id, int save, const char *suffix) {
     char path[256], buffer[384];
     int result = -1;
     if (!history_dir || !id ||
-        snprintf(path, sizeof(path), "%s/reading-%08" PRIx32 ".dat", history_dir, id)
+        snprintf(path, sizeof(path), "%s/reading-%08" PRIx32 "%s", history_dir, id, suffix)
             >= (int)sizeof(path)) return -1;
     storage_io_lock(STORAGE_IO_FOREGROUND);
     if (save) {
@@ -75,6 +77,23 @@ static int history_file(reading_record_t *record, uint32_t id, int save) {
     }
     storage_io_unlock();
     return result;
+}
+
+static int history_file(reading_record_t *record, uint32_t id, int save) {
+    if (save) {
+        if (history_copy(record, id, 1, ".dat")) return -1;
+        (void)history_copy(record, id, 1, ".bak");
+        return 0;
+    }
+    if (!history_copy(record, id, 0, ".dat")) return 0;
+    if (history_copy(record, id, 0, ".bak")) return -1;
+    (void)history_copy(record, id, 1, ".dat");
+    return 0;
+}
+
+int reading_backup(const reading_record_t *r) {
+    reading_record_t copy = *r;
+    return history_dir && r->id ? history_file(&copy, r->id, 1) : 0;
 }
 
 void reading_import_legacy(uint32_t id, int page, int bookmark) {
@@ -145,7 +164,22 @@ int reading_select(app_state_t *app, int book) {
             return -1;
         if (app->current_book != book) reader_library_release_layout(app->current_book);
         app->reading = (reading_record_t){.id = id};
-        if (history_file(&app->reading, id, 0) && book < APP_BOOK_COUNT) {
+        int missing = history_file(&app->reading, id, 0);
+        uint32_t old = reader_library_legacy_id(book);
+        if (missing && old && old != id && !history_file(&app->reading, old, 0)) {
+            app->reading.id = id;
+            missing = 0;
+            if (!reading_backup(&app->reading)) {
+                char path[256];
+                storage_io_lock(STORAGE_IO_FOREGROUND);
+                snprintf(path, sizeof(path), "%s/reading-%08" PRIx32 ".dat", history_dir, old);
+                remove(path);
+                snprintf(path, sizeof(path), "%s/reading-%08" PRIx32 ".bak", history_dir, old);
+                remove(path);
+                storage_io_unlock();
+            }
+        }
+        if (missing && book < APP_BOOK_COUNT) {
             app->reading.page = app->book_current_pages[book];
             int mark = app->book_bookmark_pages[book];
             if (mark >= 0) app->reading.marks[app->reading.mark_count++].page = mark;

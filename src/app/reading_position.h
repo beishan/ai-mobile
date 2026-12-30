@@ -5,6 +5,7 @@
 #include <stddef.h>
 
 void reading_history_init(const char *directory);
+int reading_backup(const reading_record_t *r);
 void reading_import_legacy(uint32_t id, int page, int bookmark);
 int reading_encode(const reading_record_t *record, char *buffer, size_t size);
 int reading_decode(reading_record_t *record, const char *buffer);

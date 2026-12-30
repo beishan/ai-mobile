@@ -6,7 +6,29 @@
 #include <string.h>
 #include <sys/stat.h>
 
-static file_browser_entry_t entries[FILE_BROWSER_MAX_ENTRIES];
+#include <limits.h>
+#include <stdint.h>
+#ifdef ESP_PLATFORM
+#include "esp_heap_caps.h"
+#endif
+
+static file_browser_entry_t *entries;
+static int capacity;
+
+static int grow_entries(void) {
+    if (capacity > INT_MAX / 2) return -1;
+    int next = capacity ? capacity * 2 : 32;
+    if ((size_t)next > SIZE_MAX / sizeof(*entries)) return -1;
+#ifdef ESP_PLATFORM
+    void *data = heap_caps_realloc(entries, next * sizeof(*entries), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+#else
+    void *data = realloc(entries, next * sizeof(*entries));
+#endif
+    if (!data) return -1;
+    capacity = next;
+    entries = data;
+    return 0;
+}
 static char root[FILE_BROWSER_PATH_MAX] = "/sdcard";
 static char current[FILE_BROWSER_PATH_MAX] = "/sdcard";
 static int entry_count;
@@ -64,7 +86,7 @@ int file_browser_refresh(void) {
         return -1;
     }
 
-    while (entry_count < FILE_BROWSER_MAX_ENTRIES && (item = readdir(directory)) != NULL) {
+    while ((item = readdir(directory)) != NULL) {
         char path[FILE_BROWSER_PATH_MAX];
         struct stat info;
         file_browser_entry_t *entry;
@@ -76,6 +98,11 @@ int file_browser_refresh(void) {
         if (!S_ISDIR(info.st_mode) && !S_ISREG(info.st_mode)) {
             continue;
         }
+        if (entry_count == capacity && grow_entries() < 0) {
+            closedir(directory);
+            entry_count = 0;
+            return -1;
+        }
         entry = &entries[entry_count++];
         strncpy(entry->name, item->d_name, sizeof(entry->name) - 1);
         entry->name[sizeof(entry->name) - 1] = '\0';
@@ -85,7 +112,7 @@ int file_browser_refresh(void) {
         entry->is_epub = !entry->is_directory && has_epub_extension(entry->name);
     }
     closedir(directory);
-    qsort(entries, (size_t)entry_count, sizeof(entries[0]), compare_entries);
+    if (entry_count > 1) qsort(entries, (size_t)entry_count, sizeof(entries[0]), compare_entries);
     return entry_count;
 }
 

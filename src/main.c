@@ -1,4 +1,5 @@
 #include "app/reading_position.h"
+#include "app/shelf.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -19,6 +20,10 @@ static int parse_button(const char *line, app_button_t *button) {
 
     if (line[0] == '\n' || line[0] == 'h') {
         *button = APP_BUTTON_HOME;
+        return 1;
+    }
+    if (line[0] == 'W' || line[0] == 'S') {
+        *button = line[0] == 'W' ? APP_BUTTON_UP_HOLD : APP_BUTTON_DOWN_HOLD;
         return 1;
     }
     if (line[0] == 'w') {
@@ -61,11 +66,6 @@ int main(void) {
     font_t font;
     char line[32];
 
-    (void)reader_library_load_external_books();
-    reading_history_init("out");
-    app_init(&app);
-    (void)app_persistence_load_app_file(APP_STATE_PATH, &app);
-    app_sync_reader_library(&app);
     gfx_init(&fb);
     if (!font_load_default(&font)) {
         fputs("failed to load default font\n", stderr);
@@ -73,6 +73,13 @@ int main(void) {
     }
     /* Load external bin fonts from assets/fonts/external directory */
     font_manager_load_dir("assets/fonts/external");
+    reading_history_init("out");
+    (void)reader_library_load_external_books();
+    app_init(&app);
+    (void)app_persistence_load_app_file(APP_STATE_PATH, &app);
+    app_sync_reader_library(&app);
+    if (shelf_auto_resume()) app_continue_reading(&app);
+    reading_complete_simulator_work(&app);
     sim_display_init(&display, "out/frame.ppm");
 
     puts("reader_sim controls: w=up s=down h/enter=home p=power q=quit");

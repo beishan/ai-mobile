@@ -14,6 +14,8 @@ static Uint32 color_to_argb(gfx_color_t color) {
 
 app_button_t sdl_display_button_from_key(SDL_Keycode key) {
     switch (key) {
+        case SDLK_PAGEUP: return APP_BUTTON_UP_HOLD;
+        case SDLK_PAGEDOWN: return APP_BUTTON_DOWN_HOLD;
         case SDLK_UP:
         case SDLK_w:
             return APP_BUTTON_UP;

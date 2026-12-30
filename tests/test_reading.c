@@ -1,6 +1,12 @@
 #define _DARWIN_C_SOURCE
 #define _POSIX_C_SOURCE 200809L
 #include "app/app_persistence.h"
+#include "app/file_browser.h"
+#include "app/shelf.h"
+#include "app/reader_metrics.h"
+#include "app/reader_index.h"
+#include "platform/reading_refresh.h"
+#include "platform/upload_stream.h"
 #include "app/reader_library.h"
 #include "app/reading_position.h"
 #include "platform/file_commit.h"
@@ -96,12 +102,15 @@ static void test_large_library(void) {
     assert(!fclose(file));
     assert(reader_library_count_directory(".") == 101);
     assert(reader_library_load_directory(".") == 101);
-    assert(!rename(".ai_mobile_index.bin", ".ai_mobile_index.bin.ai-old"));
-    write_text(".ai_mobile_index.bin.ai-part", "incomplete");
+    char idx[80], old[96], part[96];
+    snprintf(idx, sizeof(idx), "book-%08x.idx", reader_library_book_id(0));
+    snprintf(old, sizeof(old), "%s.ai-old", idx);
+    snprintf(part, sizeof(part), "%s.ai-part", idx);
+    assert(!rename(idx, old));
+    write_text(part, "incomplete");
     assert(reader_library_load_directory(".") == 101);
-    assert(!access(".ai_mobile_index.bin", F_OK));
-    assert(access(".ai_mobile_index.bin.ai-old", F_OK) != 0);
-    assert(access(".ai_mobile_index.bin.ai-part", F_OK) != 0);
+    assert(!access(idx, F_OK) && reader_library_index_hit(0));
+    assert(access(old, F_OK) != 0 && access(part, F_OK) != 0);
     app_init(&app);
     assert(reader_library_page_count(100) == 0);
     app.page = APP_PAGE_BOOKSHELF;
@@ -214,7 +223,7 @@ static void test_old_snapshot_and_reflow(void) {
     app_init(&app);
     assert(!app_persistence_apply(&app, &snapshot));
     open_book(&app, 0);
-    assert(app.reader_resume_pending);
+    assert(!app.reader_resume_pending && reader_library_index_hit(0));
     reading_complete_simulator_work(&app);
     assert(app.reader_page == snapshot.reading.page && app.reading.offset == anchor);
     assert(reading_mark_page(&app, 0) == page);
@@ -229,6 +238,252 @@ static void test_old_snapshot_and_reflow(void) {
     assert(app.current_book == 55 && app.reading.id == reader_library_book_id(55));
 }
 
+static void test_navigation_and_cache(void) {
+    app_state_t app;
+    app_init(&app);
+    FILE *file = fopen("zz-long.txt", "wb");
+    assert(file);
+    for (int i = 0; i < 55000; i++) {
+        if (!(i % 10)) fprintf(file, "Chapter %d\n", i / 10 + 1);
+        fprintf(file, "Page %d\f", i);
+    }
+    assert(!fclose(file));
+    for (int i = 105; i < 1000; i++) {
+        char path[48], body[80];
+        snprintf(path, sizeof(path), "lib-%04d.txt", i);
+        snprintf(body, sizeof(body), "Volume %04d\fend", i);
+        write_text(path, body);
+        if (i == 499) assert(reader_library_load_directory(".") == 500);
+    }
+    assert(reader_library_load_directory(".") == 1000);
+    assert(file_browser_open(".") >= 1000);
+    app_init(&app);
+    app.page = APP_PAGE_FILE_BROWSER;
+    int found = -1;
+    for (int i = 0; i < file_browser_count(); i++)
+        if (!strcmp(file_browser_entry(i)->name, "zz-long.txt")) found = i;
+    assert(found > 32);
+    app.file_browser_selection = found - 8;
+    app_handle_button(&app, APP_BUTTON_DOWN_HOLD);
+    assert(app.file_browser_selection == found);
+    ui_render_page(&frame, &app, &font);
+    app_handle_button(&app, APP_BUTTON_HOME);
+    assert(app.page == APP_PAGE_READER && app.current_book == 999);
+    reading_complete_simulator_work(&app);
+    assert(reader_library_book_count() == 1000);
+    assert(reader_library_chapter_count(999) == 5500 && reader_library_page_count(999) == 55000);
+    reading_move(&app, 40523);
+    menu(&app, 0);
+    assert(app.reader_catalog_selection == 4052);
+    app_handle_button(&app, APP_BUTTON_DOWN_HOLD);
+    assert(app.reader_catalog_selection == 4066);
+    app_handle_button(&app, APP_BUTTON_HOME);
+    assert(app.reader_page == 40660);
+    menu(&app, 5);
+    assert(app.reader_page == 40523);
+    menu(&app, 4);
+    ui_render_page(&frame, &app, &font);
+    app_handle_button(&app, APP_BUTTON_UP_HOLD);
+    assert(app.jump_digit == 10);
+    for (int i = 0; i < 5; i++) app_handle_button(&app, APP_BUTTON_UP);
+    app_handle_button(&app, APP_BUTTON_HOME);
+    assert(app.reader_page == 27499);
+    for (int mode = 1; mode <= 2; mode++) {
+        menu(&app, 4);
+        for (int i = 0; i < mode; i++) app_handle_button(&app, APP_BUTTON_POWER);
+        app_handle_button(&app, APP_BUTTON_UP);
+        app_handle_button(&app, APP_BUTTON_HOME);
+        assert(app.reader_page == (mode == 1 ? 1 : 10));
+    }
+    menu(&app, 6);
+    assert(app.manual_refresh && !app.reader_menu_open);
+    assert(reading_refresh_limit(0) == 5 && reading_refresh_limit(1) == 12 &&
+           reading_refresh_limit(2) == 24);
+    app.reader_page_turn_mode = 1;
+    app_handle_button(&app, APP_BUTTON_DOWN_HOLD);
+    assert(app.reader_page == 15);
+    app.reader_page_turn_mode = 2;
+    app_handle_button(&app, APP_BUTTON_UP_HOLD);
+    assert(app.reader_page == 15);
+    reading_move(&app, 54996);
+    menu(&app, 1);
+    uint32_t id = app.reading.id;
+    app_handle_button(&app, APP_BUTTON_BACK);
+    assert(app.page == APP_PAGE_FILE_BROWSER && app.file_browser_selection == found);
+    assert(reader_library_open_book_file(999, "./missing.txt") < 0);
+    assert(reader_library_book_count() == 1000 && reader_library_book_id(999) == id);
+    write_text("outside.txt", "x\fy\fz");
+    int external = reader_library_open_book_file(999, "./outside.txt");
+    assert(external == 1000 && reader_library_book_count() == 1000);
+    assert(!reading_select(&app, external));
+    reading_move(&app, 2);
+    assert(!reading_select(&app, 999));
+    assert(app.reader_page == 54996 && reader_library_index_hit(999) == 1);
+    assert(!unlink("outside.txt"));
+    assert(!rename("zz-long.txt", "zz-moved.txt"));
+    assert(reader_library_load_directory(".") == 1000);
+    app_init(&app);
+    assert(reader_library_book_id(999) == id);
+    open_book(&app, 999);
+    assert(reader_library_index_hit(999) == 1 && app.reader_page == 54996);
+    assert(reading_mark_page(&app, 0) == 54996);
+    char path[80];
+    snprintf(path, sizeof(path), "book-%08x.idx", id);
+    write_text(path, "truncated");
+    assert(reader_library_load_directory(".") == 1000);
+    app_init(&app);
+    open_book(&app, 999);
+    assert(app.reader_resume_pending && !reader_library_index_hit(999));
+    reading_complete_simulator_work(&app);
+    assert(app.reader_page == 54996 && reader_library_chapter_count(999) == 5500);
+
+    /* Recreate the on-disk state immediately after saving a page boundary. */
+    reader_metrics_t m = reader_metrics(&app);
+    reader_layout_t layout = {m.size, app.reader_font_index, m.width, m.height, m.line_height,
+                              app.reader_indent_enabled, app.reader_bold_enabled};
+    reader_book_slot_t partial = {.cache_enabled = 1, .id = id, .page_count = 2048,
+                                  .chapter_count = 205};
+    strcpy(partial.content_path, "./zz-moved.txt");
+    partial.fingerprint = reader_file_fingerprint(partial.content_path, 0, 0);
+    assert(!reader_reserve_index(&partial, 2049, 205));
+    for (int i = 0; i <= 2048; i++)
+        partial.page_offsets[i] = reader_library_anchor(999, i) - 1;
+    memset(partial.chapters, 0, sizeof(chapter_t) * 205);
+    for (int i = 0; i < 205; i++) {
+        partial.chapters[i].page = i * 10;
+        snprintf(partial.chapters[i].title, READER_CHAPTER_TITLE_MAX, "Chapter %d", i + 1);
+    }
+    reader_checkpoint_t cursor = {2048, 0, 2 * m.size, {0}};
+    assert(!reader_index_save(&partial, &layout, &cursor));
+    free(partial.page_offsets);
+    free(partial.chapters);
+    assert(reader_library_load_directory(".") == 1000);
+    app_init(&app);
+    open_book(&app, 999);
+    reading_complete_simulator_work(&app);
+    assert(reader_library_index_hit(999) == 2);
+    assert(reader_library_chapter_count(999) == 5500 && reader_library_page_count(999) == 55000);
+    assert(strstr(reader_library_page_text(999, 54999), "Page 54999"));
+    assert(!unlink("zz-moved.txt"));
+    assert(reader_library_load_directory(".") == 999 && access(path, F_OK));
+    assert(shelf_latest() != 999);
+    puts("1000 books, 55000 pages, 5500 chapters, index resume and navigation passed");
+}
+
+static void test_shelf_and_identity(void) {
+    app_state_t app;
+    app_init(&app);
+    write_text("00-one.txt", "abc\fdef");
+    assert(reader_library_load_directory(".") == 1000);
+    int book = -1;
+    for (int i = 0; i < 1000; i++)
+        if (!strcmp(reader_library_book_path(i), "./00-one.txt")) book = i;
+    assert(book >= 0);
+    open_book(&app, book);
+    uint32_t old_id = app.reading.id;
+    app_handle_button(&app, APP_BUTTON_DOWN);
+    menu(&app, 1);
+    app_handle_button(&app, APP_BUTTON_BACK);
+    assert(app.reader_page == 1 && shelf_percent(book) == 100);
+    app_handle_button(&app, APP_BUTTON_POWER);
+    assert(app.shelf_menu_open);
+    app_handle_button(&app, APP_BUTTON_HOME);
+    assert(shelf_favorite(book));
+    app_handle_button(&app, APP_BUTTON_DOWN);
+    app_handle_button(&app, APP_BUTTON_HOME);
+    assert(shelf_book(0) == 999);
+    app_handle_button(&app, APP_BUTTON_DOWN);
+    app_handle_button(&app, APP_BUTTON_HOME);
+    assert(shelf_book(0) == book);
+    app_handle_button(&app, APP_BUTTON_HOME);
+    assert(shelf_count() == 1 && shelf_book(0) == book);
+    ui_render_page(&frame, &app, &font);
+    app_handle_button(&app, APP_BUTTON_DOWN);
+    app_handle_button(&app, APP_BUTTON_HOME);
+    assert(shelf_auto_resume());
+    app_handle_button(&app, APP_BUTTON_BACK);
+    app_handle_button(&app, APP_BUTTON_BACK);
+    assert(app.page == APP_PAGE_HOME);
+    ui_render_page(&frame, &app, &font);
+    char path[100];
+    snprintf(path, sizeof(path), "reading-%08x.dat", old_id);
+    write_text(path, "broken");
+    assert(reader_library_load_directory(".") == 1000);
+    app_init(&app);
+    assert(shelf_auto_resume() && shelf_favorite(book));
+    app_handle_button(&app, APP_BUTTON_POWER);
+    assert(app.page == APP_PAGE_READER && app.current_book == book);
+    assert(app.reader_page == 1 && app.reading.mark_count == 1);
+    app_persisted_state_t saved;
+    app_persistence_capture(&app, &saved);
+    saved.reading.id = reader_library_legacy_id(book);
+    app_init(&app);
+    assert(!app_persistence_apply(&app, &saved));
+    assert(app.reading.id == old_id && app.reader_page == 1);
+    app_persistence_capture(&app, &saved);
+    write_text("00-one.txt", "xyz\fuvw");
+    assert(reader_library_load_directory(".") == 1000);
+    app_init(&app);
+    assert(!app_persistence_apply(&app, &saved) && !app.reading.id);
+    assert(reader_library_book_id(book) != old_id && !shelf_favorite(book));
+    app_init(&app);
+    open_book(&app, book);
+    assert(app.reader_page == 0 && !app.reading.mark_count);
+    for (int i = 80; i < 92; i++) open_book(&app, i);
+    app.shelf_filter = SHELF_RECENT;
+    shelf_rebuild(&app, 91);
+    assert(shelf_count() == 10 && shelf_book(0) == 91 && shelf_book(9) == 82);
+    app.shelf_filter = SHELF_EPUB;
+    shelf_rebuild(&app, -1);
+    assert(shelf_count() == 0);
+    app.shelf_filter = SHELF_TXT;
+    shelf_rebuild(&app, -1);
+    assert(shelf_count() == 1000);
+    puts("Identity, history recovery, favorites, sorting and recent books passed");
+}
+
+typedef struct { int calls, timeouts, disconnect, book; } test_stream_t;
+static int64_t ticks;
+static int64_t stream_time(void) { return ticks; }
+
+static int receive_chunk(void *ctx, char *dst, int n) {
+    test_stream_t *state = ctx;
+    state->calls++;
+    ticks++;
+    if (state->timeouts-- > 0) return -2;
+    if (state->disconnect == state->calls) return 0;
+    /* Simulate a foreground turn while the upload is awaiting more bytes. */
+    assert(*reader_library_page_text(state->book, state->calls % 2));
+    if (n > 7) n = 7;
+    memset(dst, 'x', (size_t)n);
+    return n;
+}
+
+static void test_upload_while_reading(void) {
+    int book = shelf_latest();
+    assert(book >= 0 && reader_library_ensure_book_layout(book) >= 0);
+    char buffer[16];
+    for (int failure = 0; failure < 4; failure++) {
+        file_commit_t tx;
+        write_text("upload.txt", "original");
+        assert(!file_commit_begin(&tx, "upload.txt"));
+        test_stream_t state = {0, failure == 1 ? 3 : 2, failure == 2 ? 7 : 0, book};
+        ticks = 0;
+        upload_stream_t stream = {&state, receive_chunk, stream_time, failure == 3 ? 7 : 100, -2};
+        int result = upload_copy(&stream, tx.file, buffer, sizeof(buffer), 50);
+        if (failure) {
+            assert(result < 0);
+            if (failure == 1) assert(state.calls == 3);
+            file_commit_abort(&tx);
+            check_text("upload.txt", "original");
+        } else {
+            assert(result == 0 && !file_commit_finish(&tx));
+            check_text("upload.txt", "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx");
+        }
+    }
+    puts("Upload interleaving, retries, timeout and disconnect rollback passed");
+}
+
 int main(void) {
     char directory[] = "out/reader-XXXXXX";
     assert(font_load_default(&font));
@@ -238,6 +493,9 @@ int main(void) {
     test_recovery();
     test_large_library();
     test_old_snapshot_and_reflow();
+    test_navigation_and_cache();
+    test_shelf_and_identity();
+    test_upload_while_reading();
     DIR *dir = opendir(".");
     assert(dir);
     struct dirent *entry;

@@ -1,4 +1,5 @@
 #include "app/reading_position.h"
+#include "app/shelf.h"
 #include "app/reader_metrics.h"
 #include "app/app_state.h"
 #include "app/file_browser.h"
@@ -11,8 +12,14 @@
 #include <stdio.h>
 #include <string.h>
 
+#ifdef READER_SIM_CACHE
+#define BROWSER_ROOT "assets/books"
+#else
+#define BROWSER_ROOT "/sdcard"
+#endif
+
 #define HOME_ITEM_COUNT 6
-#define READER_MENU_COUNT 4
+#define READER_MENU_COUNT 7
 #define READER_SETTINGS_COUNT 9
 #define WEATHER_CITY_COUNT 3
 #define WEATHER_SCROLL_STEP 120
@@ -113,7 +120,7 @@ void app_sync_reader_library(app_state_t *app) {
             app->book_bookmark_pages[i] = -1;
         }
     }
-    if (book_count == 0) {
+    if (book_count == 0 && !reader_library_book_id(app->current_book)) {
         app->bookshelf_selection = 0;
         app->current_book = 0;
         app->reader_page = 0;
@@ -122,7 +129,7 @@ void app_sync_reader_library(app_state_t *app) {
     if (app->bookshelf_selection < 0 || app->bookshelf_selection >= book_count) {
         app->bookshelf_selection = 0;
     }
-    if (app->current_book < 0 || app->current_book >= book_count) {
+    if (!reader_library_book_id(app->current_book)) {
         app->current_book = 0;
     }
 }
@@ -138,7 +145,7 @@ void app_init(app_state_t *app) {
     app->bookshelf_selection = 0;
     app->bookshelf_layout = 0;
     app->file_browser_selection = 0;
-    app->file_browser_error = file_browser_open("/sdcard") < 0;
+    app->file_browser_error = 0;
     app->reader_library_loading = 0;
     app->reader_library_progress = 0;
     app->current_book = 0;
@@ -171,7 +178,7 @@ void app_init(app_state_t *app) {
     app->reader_indent_enabled = 1;
     app->reader_bold_enabled = 0;
     app->reader_page_turn_mode = 0;
-    app->reader_refresh_mode = 0;
+    app->reader_refresh_mode = 1;
     app->bookmark_added = 0;
     app->weather_refreshes = 0;
     app->weather_city_index = 0;
@@ -231,7 +238,32 @@ void app_init(app_state_t *app) {
     app_sync_reader_library(app);
 }
 
+static int open_reader(app_state_t *app, int book, int from_files) {
+    if (book < 0 || reading_select(app, book) < 0) return -1;
+    app->reader_from_files = from_files;
+    app->reader_page_turn_pending = 0;
+    app->recent_book = book;
+    app->page = APP_PAGE_READER;
+    app->bookmark_list_open = app->jump_open = app->return_valid = 0;
+    app->reader_menu_open = app->reader_menu_selection = 0;
+    app->reader_catalog_open = app->reader_catalog_selection = 0;
+    shelf_record(app, 1);
+    return 0;
+}
+
+void app_continue_reading(app_state_t *app) {
+    if (app->reader_library_loading) return;
+    int book = shelf_latest();
+    if (book < 0) book = app->recent_book;
+    if (book >= 0 && book < reader_library_shelf_count() && !open_reader(app, book, 0))
+        shelf_rebuild(app, book);
+}
+
 static void handle_home(app_state_t *app, app_button_t button) {
+    if (button == APP_BUTTON_POWER) {
+        app_continue_reading(app);
+        return;
+    }
     if (button == APP_BUTTON_UP) {
         app->home_selection = wrap_index(app->home_selection - 1, HOME_ITEM_COUNT);
     } else if (button == APP_BUTTON_DOWN) {
@@ -239,36 +271,36 @@ static void handle_home(app_state_t *app, app_button_t button) {
     } else if (button == APP_BUTTON_HOME) {
         if (app->home_selection == 1) {
             app->file_browser_selection = 0;
-            app->file_browser_error = file_browser_open("/sdcard") < 0;
+            app->file_browser_error = file_browser_open(BROWSER_ROOT) < 0;
         }
         app->page = page_for_home_selection(app->home_selection);
+        if (app->page == APP_PAGE_BOOKSHELF && !app->reader_library_loading)
+            shelf_rebuild(app, app->recent_book);
     }
 }
 
 static void handle_bookshelf(app_state_t *app, app_button_t button) {
-    int book_count = app->reader_library_loading ? 0 : reader_library_book_count();
+    if (app->reader_library_loading) return;
+    int book_count = shelf_count();
     app->reader_open_error = 0;
-    if (book_count <= 0) {
+    if (app->shelf_menu_open) {
+        if (button == APP_BUTTON_UP || button == APP_BUTTON_DOWN)
+            app->shelf_menu_row = wrap_index(app->shelf_menu_row + (button == APP_BUTTON_UP ? -1 : 1), 4);
+        else if (button == APP_BUTTON_HOME)
+            app->reader_open_error = shelf_change(app) < 0;
+        else if (button == APP_BUTTON_POWER) app->shelf_menu_open = 0;
         return;
     }
-    if (button == APP_BUTTON_UP) {
-        app->bookshelf_selection = wrap_index(app->bookshelf_selection - 1, book_count);
-    } else if (button == APP_BUTTON_DOWN) {
-        app->bookshelf_selection = wrap_index(app->bookshelf_selection + 1, book_count);
-    } else if (button == APP_BUTTON_HOME) {
-        if (reading_select(app, app->bookshelf_selection) < 0) {
-            app->reader_open_error = 1;
-            return;
-        }
-        app->reader_page_turn_pending = 0;
-        app->recent_book = app->current_book;
-        app->page = APP_PAGE_READER;
-        app->bookmark_list_open = 0;
-        app->reader_menu_open = 0;
-        app->reader_menu_selection = 0;
-        app->reader_catalog_open = 0;
-        app->reader_catalog_selection = 0;
+    if (button == APP_BUTTON_POWER) {
+        app->shelf_menu_open = 1;
+        app->shelf_menu_row = 0;
+        return;
     }
+    if (book_count <= 0) return;
+    if (button == APP_BUTTON_UP || button == APP_BUTTON_DOWN)
+        app->bookshelf_selection = wrap_index(app->bookshelf_selection + (button == APP_BUTTON_UP ? -1 : 1), book_count);
+    else if (button == APP_BUTTON_HOME)
+        app->reader_open_error = open_reader(app, shelf_book(app->bookshelf_selection), 0) < 0;
 }
 
 static void handle_file_browser(app_state_t *app, app_button_t button) {
@@ -295,32 +327,53 @@ static void handle_file_browser(app_state_t *app, app_button_t button) {
             app->file_browser_selection = 0;
         } else if (entry->is_text || entry->is_epub) {
             char path[FILE_BROWSER_PATH_MAX];
-            if (file_browser_entry_path(app->file_browser_selection, path, sizeof(path)) == 0 &&
-                reader_library_open_book_file(0, path) == 0) {
-                app->current_book = 0;
-                app->recent_book = 0;
-                app_sync_reader_library(app);
-                app->book_current_pages[0] = 0;
-                app->book_bookmark_pages[0] = -1;
-                if (reading_select(app, 0) < 0) {
-                    app->file_browser_error = 1;
-                    return;
-                }
-                app->reader_page_turn_pending = 0;
-                app->reader_menu_open = 0;
-                app->page = APP_PAGE_READER;
-                app->file_browser_error = 0;
-            } else {
-                app->file_browser_error = 1;
-            }
+            int book = file_browser_entry_path(app->file_browser_selection, path, sizeof(path)) == 0
+                ? reader_library_open_book_file(app->current_book, path) : -1;
+            app->file_browser_error = open_reader(app, book, 1) < 0;
         } else {
             app->file_browser_error = 2;
         }
     }
 }
 
+static void remember_jump(app_state_t *app) {
+    app->return_position = (reading_mark_t){app->reader_page, app->reading.offset};
+    app->return_valid = 1;
+}
+
+int app_jump_limit(const app_state_t *app) {
+    if (app->jump_kind == 0) return 100;
+    return app->jump_kind == 1 ? reader_library_page_count(app->current_book)
+                               : reader_library_chapter_count(app->current_book);
+}
+
+static void handle_jump(app_state_t *app, app_button_t button) {
+    int limit = app_jump_limit(app);
+    if (button == APP_BUTTON_POWER) {
+        app->jump_kind = (app->jump_kind + 1) % 3;
+        app->jump_digit = 1;
+        app->jump_value = app->jump_kind ? 1 : 0;
+    } else if (button == APP_BUTTON_UP || button == APP_BUTTON_DOWN) {
+        int min = app->jump_kind != 0;
+        int64_t next = app->jump_value + (button == APP_BUTTON_UP ? 1LL : -1LL) * app->jump_digit;
+        app->jump_value = next > limit ? limit : next < min ? min : (int)next;
+    } else if (button == APP_BUTTON_HOME) {
+        int page = app->jump_value - 1;
+        int last = reader_library_page_count(app->current_book) - 1;
+        if (app->jump_kind == 0) page = (int)((int64_t)last * app->jump_value / 100);
+        if (app->jump_kind == 2) page = chapter_page_for_selection(app, page);
+        remember_jump(app);
+        reading_move(app, page);
+        app->jump_open = 0;
+    }
+}
+
 static void handle_reader(app_state_t *app, app_button_t button) {
     if (app->reader_resume_pending) return;
+    if (app->jump_open) {
+        handle_jump(app, button);
+        return;
+    }
     if (app->bookmark_list_open) {
         int count = app->reading.mark_count;
         if (!count) return;
@@ -328,6 +381,7 @@ static void handle_reader(app_state_t *app, app_button_t button) {
             app->bookmark_selection = wrap_index(app->bookmark_selection +
                 (button == APP_BUTTON_UP ? -1 : 1), count);
         } else if (button == APP_BUTTON_HOME) {
+            remember_jump(app);
             reading_mark_t mark = app->reading.marks[app->bookmark_selection];
             app->reading.page = mark.page;
             app->reading.offset = mark.offset;
@@ -350,7 +404,7 @@ static void handle_reader(app_state_t *app, app_button_t button) {
             if (app->reader_menu_selection == 0) {
                 app->reader_menu_open = 0;
                 app->reader_catalog_open = 0;
-                app->reader_catalog_selection = 0;
+                app->reader_catalog_selection = app->reading.chapter > 0 ? app->reading.chapter : 0;
                 app->page = APP_PAGE_READER_CATALOG;
             } else if (app->reader_menu_selection == 1) {
                 reading_toggle_mark(app);
@@ -358,6 +412,22 @@ static void handle_reader(app_state_t *app, app_button_t button) {
             } else if (app->reader_menu_selection == 3) {
                 app->bookmark_list_open = 1;
                 app->bookmark_selection = 0;
+                app->reader_menu_open = 0;
+            } else if (app->reader_menu_selection == 4) {
+                if (!reader_library_book_layout_complete(app->current_book)) return;
+                app->reader_menu_open = 0;
+                app->jump_open = 1;
+                app->jump_kind = app->jump_value = 0;
+                app->jump_digit = 1;
+            } else if (app->reader_menu_selection == 5 && app->return_valid) {
+                reading_mark_t target = app->return_position;
+                remember_jump(app);
+                app->reading.offset = target.offset;
+                app->reading.page = target.page;
+                reading_resume(app);
+                app->reader_menu_open = 0;
+            } else if (app->reader_menu_selection == 6) {
+                app->manual_refresh ^= 1;
                 app->reader_menu_open = 0;
             } else if (app->reader_menu_selection == 2) {
                 app->reader_menu_open = 0;
@@ -407,6 +477,7 @@ static void handle_reader_catalog(app_state_t *app, app_button_t button) {
     } else if (button == APP_BUTTON_POWER) {
         app->page = APP_PAGE_READER;
     } else if (button == APP_BUTTON_HOME) {
+        remember_jump(app);
         app->reader_page = chapter_page_for_selection(app, app->reader_catalog_selection);
         sync_reader_page(app);
         app->page = APP_PAGE_READER;
@@ -421,11 +492,11 @@ static void reset_reader_settings(app_state_t *app) {
     app->reader_indent_enabled = 1;
     app->reader_bold_enabled = 0;
     app->reader_page_turn_mode = 0;
-    app->reader_refresh_mode = 0;
+    app->reader_refresh_mode = 1;
 }
 
 void app_finish_background_pagination(app_state_t *app, int book_index) {
-    if (!app || book_index < 0 || book_index >= reader_library_book_count()) return;
+    if (!app || !reader_library_book_id(book_index)) return;
     int total = reader_library_page_count(book_index);
     if (book_index < APP_BOOK_COUNT) app->book_pages[book_index] = total;
     if (book_index != app->current_book) {
@@ -652,7 +723,7 @@ static void handle_secondary_page(app_state_t *app, app_button_t button) {
                         break;
                     case 5:
                         app->file_browser_selection = 0;
-                        app->file_browser_error = file_browser_open("/sdcard") < 0;
+                        app->file_browser_error = file_browser_open(BROWSER_ROOT) < 0;
                         app->page = APP_PAGE_FILE_BROWSER;
                         break;
                     case 6:
@@ -789,7 +860,39 @@ void app_handle_button(app_state_t *app, app_button_t button) {
         return;
     }
 
+    if (button == APP_BUTTON_UP_HOLD || button == APP_BUTTON_DOWN_HOLD) {
+        int direction = button == APP_BUTTON_UP_HOLD ? -1 : 1;
+        int *selection = NULL;
+        int count = 0, step = 0;
+        if (app->page == APP_PAGE_READER && app->jump_open) {
+            app->jump_digit = app->jump_digit <= app_jump_limit(app) / 10 ? app->jump_digit * 10 : 1;
+            return;
+        }
+        if (app->page == APP_PAGE_READER_CATALOG) {
+            selection = &app->reader_catalog_selection;
+            count = reader_library_chapter_count(app->current_book);
+            step = 14;
+        } else if (app->page == APP_PAGE_BOOKSHELF && !app->shelf_menu_open && !app->reader_library_loading) {
+            selection = &app->bookshelf_selection;
+            count = shelf_count();
+            step = APP_BOOK_COUNT;
+        } else if (app->page == APP_PAGE_FILE_BROWSER) {
+            selection = &app->file_browser_selection;
+            count = file_browser_count();
+            step = 8;
+        } else if (app->page == APP_PAGE_READER && !app->reader_menu_open &&
+                   !app->bookmark_list_open && app->reader_page_turn_mode != 2) {
+            int turns = app->reader_page_turn_mode == 1 ? 5 : 1;
+            while (turns--) handle_reader(app, direction > 0 ? APP_BUTTON_DOWN : APP_BUTTON_UP);
+        }
+        if (selection && count) *selection = clamp_page(*selection + step * direction, count);
+        return;
+    }
     if (button == APP_BUTTON_BACK) {
+        if (app->page == APP_PAGE_BOOKSHELF && app->shelf_menu_open) {
+            app->shelf_menu_open = 0;
+            return;
+        }
         if (app->page == APP_PAGE_READER_SETTINGS && app->reader_settings_editing) {
             handle_reader_settings(app, button);
             return;
@@ -802,12 +905,17 @@ void app_handle_button(app_state_t *app, app_button_t button) {
                 return;
             case APP_PAGE_READER:
                 app->reader_page_turn_pending = 0;
-                if (app->bookmark_list_open) {
+                if (app->jump_open) {
+                    app->jump_open = 0;
+                } else if (app->bookmark_list_open) {
                     app->bookmark_list_open = 0;
                 } else if (app->reader_menu_open) {
                     app->reader_menu_open = 0;
                 } else {
-                    app->page = APP_PAGE_BOOKSHELF;
+                    shelf_record(app, 0);
+                    app->reader_open_error = reading_backup(&app->reading) < 0;
+                    shelf_rebuild(app, app->current_book);
+                    app->page = app->reader_from_files ? APP_PAGE_FILE_BROWSER : APP_PAGE_BOOKSHELF;
                 }
                 return;
             case APP_PAGE_READER_CATALOG:
@@ -841,7 +949,7 @@ void app_handle_button(app_state_t *app, app_button_t button) {
         }
     }
 
-    if (button == APP_BUTTON_POWER && app->page != APP_PAGE_HOME && app->page != APP_PAGE_FILE_BROWSER && app->page != APP_PAGE_READER && app->page != APP_PAGE_READER_CATALOG && app->page != APP_PAGE_WIFI_SETUP) {
+    if (button == APP_BUTTON_POWER && app->page != APP_PAGE_HOME && app->page != APP_PAGE_BOOKSHELF && app->page != APP_PAGE_FILE_BROWSER && app->page != APP_PAGE_READER && app->page != APP_PAGE_READER_CATALOG && app->page != APP_PAGE_WIFI_SETUP) {
         app->page = APP_PAGE_HOME;
         return;
     }

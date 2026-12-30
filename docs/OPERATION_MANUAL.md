@@ -63,17 +63,31 @@ SD expansion-board wiring (shared SPI bus):
 | GND | GND | Common ground |
 | VCC | 3V3 | The module must be 3.3V compatible |
 
-Use a FAT32 card and put UTF-8 `.txt` books in `/books`. At startup the firmware
-mounts the card at `/sdcard` and loads the first three files in alphabetic order.
+Use a FAT32 card and put UTF-8 TXT and EPUB books in `/books`. The firmware mounts the card at `/sdcard` and builds the shelf in the background.
 An absent or invalid card leaves the bookshelf empty; the display and other
 applications continue to start. Both E-Ink and SD chip-select lines must remain high
 while the other device is using the shared bus.
+
+## Reading controls
+
+| Screen | Action |
+|---|---|
+| Home | Short POWER continues the most recently opened shelf book. HOME on 阅读 opens the shelf. |
+| Shelf | Hold UP or DOWN to move nine books. Short POWER opens 书架管理. Use UP and DOWN to choose a row, HOME to cycle and BACK to close. |
+| Shelf management | 收藏 toggles a favorite. 排序 cycles name, reverse name, last read, import time and progress. 筛选 selects all, ten most recent, favorites, unread, in progress, finished, TXT or EPUB. 开机续读 toggles startup resume. |
+| Files | Hold an arrow to move eight items. HOME opens the selected file or directory. BACK from reading returns to the same item. |
+| Reader | HOME opens the menu. 查看目录 starts on the current chapter. Holding an arrow in the catalog moves 14 chapters. 全屏刷新 clears residual ink. |
+| Reading settings | 长按翻页 selects one page, five pages or disabled. 刷新模式 selects 清晰, 均衡 or 快速. The cumulative area limit can force an earlier full refresh. |
+| Jump | Wait for pagination to finish. Open 进度跳转 and short press POWER to choose percentage, page or chapter. UP increases and DOWN decreases. Hold either to cycle through step sizes. HOME jumps and BACK cancels. 返回上次位置 switches back. |
+| Bookmarks | HOME on a bookmark jumps there. Short POWER removes it. Each book holds up to eight bookmarks. |
+
+A directional hold starts at 500 ms and repeats at 400 ms intervals. POWER long press remains reserved for sleep. The last-read timestamp depends on a valid device clock.
 
 ## Current Firmware Status
 
 - `app_main` renders the shared UI into the 480 x 800 framebuffer.
 - To enable automatic time, open Settings and press HOME to enter the Wi-Fi configuration page. Select SSID or password with UP/DOWN, press HOME to edit, use UP/DOWN to choose each character, HOME to add it, POWER to delete, and BACK to finish that field. Select “保存并重启校时” to persist the credentials in NVS and reboot. The home screen appears before networking starts. The clock shows `--:--` until time is available. After Wi-Fi connects, the device queries `ntp.aliyun.com` in the background and displays local time in `CST-8`. ESP32-S3 has no battery-backed RTC, so it must synchronize again after a power loss.
-- The home page includes a file-browser entry. UP/DOWN selects an item, HOME enters a directory or opens a TXT file, and BACK returns to the parent directory or home page.
+- The home page includes a file-browser entry. UP/DOWN selects an item, HOME enters a directory or opens a TXT or EPUB file, and BACK returns to the parent directory or home page.
 - `esp_sd` initializes the shared SPI bus and mounts the card before the first E-Ink transaction; `esp_display` then attaches the SSD1677 device to the same bus.
 - `esp_display` provides reset, busy wait, command send, and data send primitives.
 - `platform/epd_frame` packs each rendered frame into one 48,000-byte black/white 1bpp plane.

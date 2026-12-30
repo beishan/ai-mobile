@@ -56,7 +56,8 @@ int esp_store_flush(void) {
         result = app_persistence_save_nvs(APP_NVS_NAMESPACE, APP_NVS_KEY, &snapshot);
         if (deferred_save_sd_mounted &&
             (backup || ++saves_since_sd_backup >= APP_SD_BACKUP_SAVE_INTERVAL)) {
-            if (backup_app_configuration_sd(&snapshot) != 0) {
+            if (backup_app_configuration_sd(&snapshot) != 0 ||
+                (backup && reading_backup(&snapshot.reading))) {
                 result = -1;
             } else {
                 saves_since_sd_backup = 0;

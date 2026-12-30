@@ -1,6 +1,8 @@
 #include "ui/page_internal.h"
 #include "app/reader_library.h"
 #include "app/file_browser.h"
+#include "app/shelf.h"
+#include <time.h>
 
 #include <stdio.h>
 
@@ -38,7 +40,7 @@ void ui_page_file_browser(gfx_framebuffer_t *fb, const app_state_t *app, const f
     const int list_top = 92;
     int count = file_browser_count();
     int selection = app->file_browser_selection;
-    int start = selection >= visible_rows ? selection - visible_rows + 1 : 0;
+    int start = selection / visible_rows * visible_rows;
     char current_path[FILE_BROWSER_PATH_MAX];
 
     ui_draw_status_bar(fb, app, font);
@@ -92,8 +94,11 @@ void ui_page_file_browser(gfx_framebuffer_t *fb, const app_state_t *app, const f
         font_draw_text_aligned_builtin(14, fb, 12, 768, 456,
                                        "当前只支持打开 TXT / EPUB 文件", FONT_ALIGN_CENTER, GFX_BLACK);
     } else {
+        char footer[96];
+        snprintf(footer, sizeof(footer), "HOME 打开   BACK 返回    %d / %d",
+                 count ? start / visible_rows + 1 : 0, (count + visible_rows - 1) / visible_rows);
         font_draw_text_aligned_builtin(14, fb, 12, 768, 456,
-                                       "HOME 打开   BACK 返回", FONT_ALIGN_CENTER, GFX_BLACK);
+                                       app->file_browser_error ? "打开失败" : footer, FONT_ALIGN_CENTER, GFX_BLACK);
     }
 }
 
@@ -188,13 +193,34 @@ static void draw_bookshelf_cover_art(gfx_framebuffer_t *fb, const bookshelf_disp
     }
 }
 
+static const char *filters[] = {"全部", "最近阅读", "收藏", "未读", "在读", "已读", "TXT", "EPUB"};
+static const char *sorts[] = {"文件名正序", "文件名倒序", "最近阅读", "导入时间", "阅读进度"};
+
+static void shelf_menu(gfx_framebuffer_t *fb, const app_state_t *app) {
+    int book = shelf_book(app->bookshelf_selection);
+    const char *rows[] = {"收藏", "排序", "筛选", "开机续读"};
+    const char *values[] = {book < 0 ? "--" : shelf_favorite(book) ? "已收藏" : "未收藏",
+        sorts[app->shelf_sort], filters[app->shelf_filter], shelf_auto_resume() ? "开" : "关"};
+    gfx_fill_rect(fb, 46, 242, 388, 308, GFX_WHITE);
+    gfx_draw_rounded_rect_thick(fb, 46, 242, 388, 308, 10, 2, GFX_BLACK);
+    for (int i = 0; i < 4; i++) {
+        int y = 268 + i * 54;
+        int active = i == app->shelf_menu_row;
+        if (active) gfx_fill_rect(fb, 60, y - 8, 360, 41, GFX_BLACK);
+        font_draw_text_builtin(20, fb, 76, y, rows[i], active ? GFX_WHITE : GFX_BLACK);
+        font_draw_text_aligned_builtin(18, fb, 185, y, 218, values[i], FONT_ALIGN_RIGHT,
+                                       active ? GFX_WHITE : GFX_BLACK);
+    }
+    font_draw_text_aligned_builtin(14, fb, 60, 500, 360, "HOME 切换    BACK 返回", FONT_ALIGN_CENTER, GFX_BLACK);
+}
+
 void ui_page_bookshelf(gfx_framebuffer_t *fb, const app_state_t *app, const font_t *font) {
     const int cover_w = 124;
     const int start_x = 24;
     const int start_y = 58;
     const int step_x = 156;
     const int step_y = 222;
-    const int display_count = app->reader_library_loading ? 0 : reader_library_book_count();
+    const int display_count = app->reader_library_loading ? 0 : shelf_count();
     int first = app->bookshelf_selection / APP_BOOK_COUNT * APP_BOOK_COUNT;
     if (first < 0 || first >= display_count) first = 0;
     int end = first + APP_BOOK_COUNT;
@@ -210,7 +236,7 @@ void ui_page_bookshelf(gfx_framebuffer_t *fb, const app_state_t *app, const font
         int cover_x = start_x + col * step_x;
         int cover_y = start_y + row * step_y;
         int cover_h = row == 2 ? 158 : 170;
-        bookshelf_display_book_t book = bookshelf_book_for_index(i);
+        bookshelf_display_book_t book = bookshelf_book_for_index(shelf_book(i));
         int selected = app->bookshelf_selection == i;
         int title_size = i == 6 ? 16 : 18;
         int author_size = (i == 5 || row == 2) ? 12 : 14;
@@ -223,6 +249,12 @@ void ui_page_bookshelf(gfx_framebuffer_t *fb, const app_state_t *app, const font
             gfx_draw_rounded_rect(fb, cover_x, cover_y, cover_w, cover_h, 7, GFX_BLACK);
         }
         draw_bookshelf_cover_art(fb, &book, cover_x, cover_y, cover_w, cover_h, i);
+        if (shelf_favorite(shelf_book(i))) font_draw_text_builtin(20, fb, cover_x + 9, cover_y + 7, "*", GFX_BLACK);
+        if (app->shelf_filter == SHELF_RECENT || app->shelf_sort == SORT_RECENT) {
+            time_t last = (time_t)shelf_last_time(shelf_book(i));
+            struct tm *tm = localtime(&last);
+            if (last > 0 && tm) strftime(book.author, sizeof(book.author), "%m-%d %H:%M", tm);
+        }
 
         font_draw_text_aligned_builtin(title_size, fb, cover_x - 12, title_y, cover_w + 24,
                                        book.title, FONT_ALIGN_CENTER, GFX_BLACK);
@@ -232,21 +264,22 @@ void ui_page_bookshelf(gfx_framebuffer_t *fb, const app_state_t *app, const font
     } else {
         const int row_h = 76;
         for (int i = first; i < end; i++) {
-            const reader_book_t *book = reader_library_book(i);
+            int index = shelf_book(i);
+            const reader_book_t *book = reader_library_book(index);
             int y = 58 + (i - first) * row_h;
-            int total = reader_library_page_count(i);
-            int current = i < APP_BOOK_COUNT ? app->book_current_pages[i] : app->reading.page;
-            int percent = total > 0 ? (int)((int64_t)current * 100 / total) : 0;
+            int percent = shelf_percent(index);
             char title[52];
             char detail[64];
             char progress[16];
             if (book == NULL) continue;
             ui_copy_short_text(title, sizeof(title), book->title, 34);
             snprintf(detail, sizeof(detail), "%s  ·  %s", book->author, book->size_label);
-            if (total <= 0 || !reader_library_book_layout_complete(i) ||
-                (i >= APP_BOOK_COUNT && app->current_book != i))
-                snprintf(progress, sizeof(progress), "--");
-            else snprintf(progress, sizeof(progress), "%d%%", percent);
+            if (app->shelf_filter == SHELF_RECENT || app->shelf_sort == SORT_RECENT) {
+                time_t last = (time_t)shelf_last_time(index);
+                struct tm *tm = localtime(&last);
+                if (last > 0 && tm) strftime(detail, sizeof(detail), "%Y-%m-%d  %H:%M", tm);
+            }
+            snprintf(progress, sizeof(progress), "%s%d%%", shelf_favorite(index) ? "*" : "", percent);
             if (app->bookshelf_selection == i) {
                 gfx_draw_rounded_rect_thick(fb, 18, y + 2, 444, row_h - 4, 7, 2, GFX_BLACK);
             }
@@ -261,6 +294,12 @@ void ui_page_bookshelf(gfx_framebuffer_t *fb, const app_state_t *app, const font
         }
     }
 
+    if (!app->reader_library_loading && !app->reader_open_error && (app->shelf_filter || app->shelf_sort)) {
+        char label[88];
+        snprintf(label, sizeof(label), "%s   /   %s", filters[app->shelf_filter],
+                 sorts[app->shelf_filter == SHELF_RECENT ? SORT_RECENT : app->shelf_sort]);
+        font_draw_text_builtin(14, fb, 20, 38, label, GFX_BLACK);
+    }
     if (app->reader_open_error)
         font_draw_text_builtin(14, fb, 20, 38, "打开失败，请查看存储卡", GFX_BLACK);
     if (display_count == 0) {
@@ -269,6 +308,9 @@ void ui_page_bookshelf(gfx_framebuffer_t *fb, const app_state_t *app, const font
                                            "正在加载书库", FONT_ALIGN_CENTER, GFX_BLACK);
             font_draw_text_aligned_builtin(14, fb, 24, 400, 432,
                                            "书籍加载完成后将自动显示", FONT_ALIGN_CENTER, GFX_BLACK);
+        } else if (app->shelf_filter) {
+            font_draw_text_aligned_builtin(20, fb, 24, 360, 432, "暂无书籍，按电源键切换筛选",
+                                           FONT_ALIGN_CENTER, GFX_BLACK);
         } else {
             font_draw_text_aligned_builtin(20, fb, 24, 360, 432,
                                            "未发现 TXT / EPUB 书籍", FONT_ALIGN_CENTER, GFX_BLACK);
@@ -299,7 +341,8 @@ void ui_page_bookshelf(gfx_framebuffer_t *fb, const app_state_t *app, const font
         else snprintf(count_text, sizeof(count_text), "SD 书籍：%d 本", display_count);
         font_draw_text_builtin(14, fb, 18, 779, count_text, GFX_BLACK);
     }
-    font_draw_text_aligned_builtin(14, fb, 286, 779, 166, "显示 SD TXT / EPUB", FONT_ALIGN_RIGHT, GFX_BLACK);
+    font_draw_text_aligned_builtin(14, fb, 286, 779, 166, "电源键  书架管理", FONT_ALIGN_RIGHT, GFX_BLACK);
     ui_draw_line(fb, 450, 784, 456, 790, 1, GFX_BLACK);
     ui_draw_line(fb, 456, 790, 462, 784, 1, GFX_BLACK);
+    if (!app->reader_library_loading && app->shelf_menu_open) shelf_menu(fb, app);
 }

@@ -1,4 +1,5 @@
 #include "platform/file_commit.h"
+#include "app/shelf.h"
 #include "app/power_policy.h"
 #include "platform/esp_state_store.h"
 #include "platform/esp_device_services.h"
@@ -72,6 +73,7 @@ void app_main(void) {
     esp_sd_t sd;
     font_t font;
     int sd_mounted = 0;
+    int first_index = 1;
     int64_t last_activity_us;
 
     ESP_LOGI(TAG, "booting ESP32 E-Ink reader firmware");
@@ -194,9 +196,13 @@ void app_main(void) {
             app.reader_library_loading = 0;
             app.reader_library_progress = 100;
             esp_store_finish_reindex(&app);
+            if (first_index && app.page == APP_PAGE_HOME && shelf_auto_resume())
+                app_continue_reading(&app);
+            first_index = 0;
+            display.reading_mode = app.page == APP_PAGE_READER ? app.reader_refresh_mode + 1 : 0;
             ESP_LOGI(TAG, "background indexing complete: loaded %d TXT/EPUB book(s) from %s",
                      library_snapshot.loaded_count, ESP_SD_BOOK_DIRECTORY);
-            if (app.page == APP_PAGE_BOOKSHELF) {
+            if (app.page == APP_PAGE_BOOKSHELF || app.page == APP_PAGE_HOME || app.page == APP_PAGE_READER) {
                 ui_render_page(fb, &app, &font);
                 if (esp_display_present_partial(&display, fb, 0, 32,
                                                 GFX_WIDTH, GFX_HEIGHT - 32) != 0) {
@@ -314,6 +320,7 @@ void app_main(void) {
             if (library_snapshot.phase != ESP_ASYNC_RUNNING) {
                 reader_library_set_progress_callback(NULL, NULL);
             }
+            display.reading_mode = app.page == APP_PAGE_READER ? app.reader_refresh_mode + 1 : 0;
             esp_services_handle_changes(&app, &previous_app);
             if (app.power_saving_enabled != previous_app.power_saving_enabled) {
                 esp_display_set_energy_saving(&display, app_display_energy_level(&app));
@@ -339,7 +346,9 @@ void app_main(void) {
                  * waveform. The display driver still performs an occasional
                  * full refresh after its cumulative ghosting limit.
                  */
-                if (previous_page == APP_PAGE_SETTINGS && app.page == APP_PAGE_SETTINGS &&
+                if (app.manual_refresh != previous_app.manual_refresh) {
+                    present_result = esp_display_present(&display, fb);
+                } else if (previous_page == APP_PAGE_SETTINGS && app.page == APP_PAGE_SETTINGS &&
                     previous_app.settings_selection / APP_SETTINGS_ITEMS_PER_PAGE !=
                         app.settings_selection / APP_SETTINGS_ITEMS_PER_PAGE) {
                     present_result = esp_display_present(&display, fb);

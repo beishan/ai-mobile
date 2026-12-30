@@ -123,7 +123,7 @@ void ui_page_reader_settings(gfx_framebuffer_t *fb, const app_state_t *app, cons
     const int panel_y = 90;
     const int panel_w = 434;
     const int panel_h = 626;
-    const char *refresh_labels[] = {"普通", "快速", "极速"};
+    const char *refresh_labels[] = {"清晰", "均衡", "快速"};
     const char *spacing_labels[] = {"紧凑", "标准", "宽松", "超宽"};
     const char *margin_labels[] = {"窄", "适中", "宽", "超宽"};
     int font_value = app->reader_settings_editing
@@ -221,8 +221,8 @@ void ui_page_reader_settings(gfx_framebuffer_t *fb, const app_state_t *app, cons
     reader_settings_divider(fb, 598);
 
     reader_settings_selection(fb, app, 6, 598, 58);
-    font_draw_text_builtin(20, fb, 40, 619, "翻页动画", GFX_BLACK);
-    font_draw_text_builtin(20, fb, 378, 619, page_turn_mode == 0 ? "仿真" : page_turn_mode == 1 ? "平移" : "无", GFX_BLACK);
+    font_draw_text_builtin(20, fb, 40, 619, "长按翻页", GFX_BLACK);
+    font_draw_text_builtin(20, fb, 378, 619, page_turn_mode == 0 ? "单页" : page_turn_mode == 1 ? "五页" : "关闭", GFX_BLACK);
     ui_draw_arrow(fb, 432, 619);
     reader_settings_divider(fb, 656);
 
@@ -261,6 +261,8 @@ void ui_page_reader_catalog(gfx_framebuffer_t *fb, const app_state_t *app, const
         int row_y = STATUS_BAR_HEIGHT + row * row_height;
         int page = reader_library_chapter_page(app->current_book, i) + 1;
         char page_text[16];
+        if (app->reading.chapter == i)
+            gfx_fill_rect(fb, 6, row_y + 12, 5, 30, GFX_BLACK);
         if (app->reader_catalog_selection == i) {
             gfx_draw_rounded_rect_thick(fb, 14, row_y + 4, 452, 46, 4, 1, GFX_BLACK);
             reader_catalog_draw_triangle(fb, 28, row_y + 21);
@@ -337,7 +339,19 @@ void ui_page_reader(gfx_framebuffer_t *fb, const app_state_t *app, const font_t 
                                        chapter_progress, FONT_ALIGN_RIGHT, GFX_BLACK);
     }
 
-    if (app->bookmark_list_open) {
+    if (app->jump_open) {
+        const char *kind[] = {"百分比", "页码", "章节"};
+        char line[80];
+        gfx_fill_rect(fb, 40, 270, 400, 260, GFX_WHITE);
+        gfx_draw_rounded_rect_thick(fb, 40, 270, 400, 260, 10, 2, GFX_BLACK);
+        snprintf(line, sizeof(line), "%s   %d / %d", kind[app->jump_kind],
+                 app->jump_value, app_jump_limit(app));
+        font_draw_text_aligned_builtin(22, fb, 48, 304, 384, line, FONT_ALIGN_CENTER, GFX_BLACK);
+        snprintf(line, sizeof(line), "上下调整   + / - %d", app->jump_digit);
+        font_draw_text_aligned_builtin(18, fb, 48, 366, 384, line, FONT_ALIGN_CENTER, GFX_BLACK);
+        font_draw_text_aligned_builtin(16, fb, 48, 425, 384, "长按换步长    电源键切换类型", FONT_ALIGN_CENTER, GFX_BLACK);
+        font_draw_text_aligned_builtin(16, fb, 48, 470, 384, "HOME 跳转    BACK 返回", FONT_ALIGN_CENTER, GFX_BLACK);
+    } else if (app->bookmark_list_open) {
         gfx_fill_rect(fb, 56, 178, 368, 444, GFX_WHITE);
         gfx_draw_rounded_rect_thick(fb, 56, 178, 368, 444, 10, 2, GFX_BLACK);
         font_draw_text_aligned_builtin(20, fb, 64, 198, 352, "我的书签", FONT_ALIGN_CENTER, GFX_BLACK);
@@ -363,16 +377,20 @@ void ui_page_reader(gfx_framebuffer_t *fb, const app_state_t *app, const font_t 
             "查看目录",
             has_bookmark ? "移去书签" : (app->bookmark_full ? "书签已满" : "添加书签"),
             "阅读设置",
-            "我的书签"
+            "我的书签",
+            reader_library_book_layout_complete(app->current_book) ? "进度跳转" : "进度跳转  (分页中)",
+            app->return_valid ? "返回上次位置" : "暂无跳转记录",
+            "全屏刷新"
         };
         /* Centered menu overlay */
         int menu_w = 320;
-        int menu_h = 4 * 40 + 24;
+        int item_count = (int)(sizeof(items) / sizeof(items[0]));
+        int menu_h = item_count * 40 + 24;
         int menu_x = (GFX_WIDTH - menu_w) / 2;
         int menu_y = (GFX_HEIGHT - menu_h) / 2;
         gfx_fill_rect(fb, menu_x, menu_y, menu_w, menu_h, GFX_WHITE);
         gfx_draw_rounded_rect_thick(fb, menu_x, menu_y, menu_w, menu_h, 10, 2, GFX_BLACK);
-        for (int i = 0; i < 4; i++) {
+        for (int i = 0; i < item_count; i++) {
             int y = menu_y + 20 + i * 40;
             gfx_color_t color = GFX_BLACK;
             if (app->reader_menu_selection == i) {

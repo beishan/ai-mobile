@@ -7,11 +7,13 @@ idf_component_register(
         "gfx/gfx.c"
         "platform/file_commit.c"
         "app/reading_position.c"
+        "app/shelf.c"
         "app/app_state.c"
         "app/app_page_names.c"
         "app/app_persistence.c"
         "app/file_browser.c"
         "app/reader_library.c"
+        "app/reader_index.c"
         "app/reader_library_path.c"
         "app/epub_reader.c"
         "ui/pages.c"
@@ -53,6 +55,7 @@ idf_component_register(
         fatfs
         freertos
         esp_event
+        esp_timer
         esp_netif
         esp_rom
         esp_wifi
@@ -65,3 +68,8 @@ idf_component_register(
         lwip
         nvs_flash
 )
+
+# The assembler resolves .incbin relative to its working directory.
+set_source_files_properties(web/admin_html.S PROPERTIES
+    COMPILE_OPTIONS "-Wa,-I${PROJECT_DIR}"
+    OBJECT_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/web/admin.html")

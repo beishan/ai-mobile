@@ -1,4 +1,6 @@
 #include "platform/file_commit.h"
+#include "platform/upload_stream.h"
+#include "app/reader_index.h"
 #include "platform/esp_web_admin.h"
 
 #include <ctype.h>
@@ -10,6 +12,7 @@
 #include <unistd.h>
 
 #include "esp_err.h"
+#include "esp_timer.h"
 #include "esp_http_server.h"
 #include "esp_log.h"
 #include "esp_netif.h"
@@ -330,16 +333,8 @@ static esp_err_t files_list_handler(httpd_req_t *req) {
     return httpd_resp_send_chunk(req, NULL, 0);
 }
 
-static int receive_exact(httpd_req_t *req, char *buffer, int length) {
-    int received_total = 0;
-    while (received_total < length) {
-        int received = httpd_req_recv(req, buffer + received_total,
-                                      length - received_total);
-        if (received == HTTPD_SOCK_ERR_TIMEOUT) continue;
-        if (received <= 0) return -1;
-        received_total += received;
-    }
-    return 0;
+static int receive_upload(void *context, char *buffer, int length) {
+    return httpd_req_recv(context, buffer, length);
 }
 
 static esp_err_t file_upload_handler(httpd_req_t *req) {
@@ -349,6 +344,11 @@ static esp_err_t file_upload_handler(httpd_req_t *req) {
     char *buffer;
     const char *directory;
     file_commit_t tx;
+    upload_stream_t stream = {
+        .context = req, .receive = receive_upload, .now = esp_timer_get_time,
+        .deadline = esp_timer_get_time() + 10LL * 60 * 1000000,
+        .timeout_error = HTTPD_SOCK_ERR_TIMEOUT
+    };
     int remaining = req->content_len;
     size_t max_size;
     unsigned char name_size_bytes[2];
@@ -356,14 +356,14 @@ static esp_err_t file_upload_handler(httpd_req_t *req) {
     if (!admin_sd_mounted || request_file_parameters(req, type, sizeof(type), NULL, 0,
                                                      &directory) != 0 ||
         remaining < 3 ||
-        receive_exact(req, (char *)name_size_bytes, sizeof(name_size_bytes)) != 0) {
+        upload_read(&stream, (char *)name_size_bytes, sizeof(name_size_bytes)) != 0) {
         return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "invalid upload");
     }
     remaining -= (int)sizeof(name_size_bytes);
     name_length = name_size_bytes[0] | (name_size_bytes[1] << 8);
     if (name_length <= 0 || name_length >= (int)sizeof(name) ||
         name_length >= remaining ||
-        receive_exact(req, name, name_length) != 0) {
+        upload_read(&stream, name, name_length) != 0) {
         return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "invalid filename");
     }
     name[name_length] = '\0';
@@ -388,20 +388,16 @@ static esp_err_t file_upload_handler(httpd_req_t *req) {
         free(buffer);
         return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "open failed");
     }
-    while (remaining > 0) {
-        int wanted = remaining > HTTP_UPLOAD_BUFFER_SIZE
-                         ? HTTP_UPLOAD_BUFFER_SIZE
-                         : remaining;
-        if (receive_exact(req, buffer, wanted) != 0 ||
-            fwrite(buffer, 1, (size_t)wanted, tx.file) != (size_t)wanted) {
-            file_commit_abort(&tx);
-            storage_io_unlock();
-            free(buffer);
-            return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "write failed");
-        }
-        remaining -= wanted;
-    }
+    storage_io_unlock();
+    int result = upload_copy(&stream, tx.file, buffer, HTTP_UPLOAD_BUFFER_SIZE, remaining);
     free(buffer);
+    storage_io_lock(STORAGE_IO_BACKGROUND);
+    if (result) {
+        file_commit_abort(&tx);
+        storage_io_unlock();
+        return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "upload interrupted");
+    }
+    if (!strcmp(type, "books")) reader_forget_fingerprint(path, remaining);
     if (file_commit_finish(&tx) != 0) {
         storage_io_unlock();
         return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "commit failed");

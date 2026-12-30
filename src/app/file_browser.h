@@ -3,9 +3,8 @@
 
 #include <stddef.h>
 
-#define FILE_BROWSER_MAX_ENTRIES 32
-#define FILE_BROWSER_NAME_MAX 128
-#define FILE_BROWSER_PATH_MAX 384
+#define FILE_BROWSER_NAME_MAX 256
+#define FILE_BROWSER_PATH_MAX 512
 
 typedef struct {
     char name[FILE_BROWSER_NAME_MAX];

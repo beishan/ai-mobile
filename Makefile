@@ -9,9 +9,9 @@ READER_TEST_BIN := out/test_reading
 UI_SRCS := src/ui/pages.c src/ui/page_simple.c src/ui/page_layout.c src/ui/icons.c \
            src/ui/page_common.c src/ui/page_home.c src/ui/page_library.c src/ui/page_reader.c \
            src/ui/page_weather.c src/ui/page_calendar.c src/ui/page_settings.c src/ui/page_wifi.c
-COMMON_SRCS := src/platform/file_commit.c src/app/reading_position.c src/gfx/gfx.c src/platform/epd_frame.c src/platform/input_debounce.c src/platform/storage_io.c \
+COMMON_SRCS := src/platform/file_commit.c src/app/reading_position.c src/app/shelf.c src/gfx/gfx.c src/platform/epd_frame.c src/platform/input_debounce.c src/platform/storage_io.c \
                src/platform/esp_time_sync_host.c src/app/app_state.c src/app/app_page_names.c \
-               src/app/app_persistence.c src/app/file_browser.c src/app/reader_library.c \
+               src/app/app_persistence.c src/app/file_browser.c src/app/reader_library.c src/app/reader_index.c \
                src/app/reader_library_path.c src/app/epub_reader.c src/font/font.c \
                src/font/font_metadata.c $(UI_SRCS)
 COMMON_HEADERS := $(wildcard src/app/*.h src/ui/*.h src/gfx/*.h src/font/*.h src/platform/*.h)
@@ -58,10 +58,10 @@ test-external-font: $(EXT_FONT_TEST_BIN)
 	./$(EXT_FONT_TEST_BIN)
 
 reader_sim: $(SIM_SRCS) $(COMMON_HEADERS)
-	$(CC) $(CFLAGS) $(SIM_SRCS) -lz -o reader_sim
+	$(CC) $(CFLAGS) -DREADER_SIM_CACHE $(SIM_SRCS) -lz -o reader_sim
 
 reader_sim_sdl: $(SDL_SIM_SRCS) $(COMMON_HEADERS)
-	$(CC) $(CFLAGS) $(SDL_CFLAGS) $(SDL_SIM_SRCS) $(SDL_LIBS) -lz -o reader_sim_sdl
+	$(CC) $(CFLAGS) -DREADER_SIM_CACHE $(SDL_CFLAGS) $(SDL_SIM_SRCS) $(SDL_LIBS) -lz -o reader_sim_sdl
 
 $(TEST_BIN): $(TEST_SRCS) $(COMMON_HEADERS)
 	$(CC) $(CFLAGS) $(SDL_CFLAGS) $(TEST_SRCS) $(SDL_LIBS) -lz -o $(TEST_BIN)

@@ -1,5 +1,8 @@
 #include "ui/page_internal.h"
 #include "ui/icons.h"
+#include "app/shelf.h"
+#include "app/reader_library.h"
+#include <time.h>
 
 #include <stdio.h>
 
@@ -119,6 +122,27 @@ void ui_page_home(gfx_framebuffer_t *fb, const app_state_t *app, const font_t *f
     };
 
     ui_render_header(fb, app, font);
+
+    if (!app->reader_library_loading) {
+        int book = shelf_latest();
+        const reader_book_t *recent = reader_library_book(book);
+        if (recent) {
+            char title[80], detail[112], when[24] = "";
+            ui_copy_short_text(title, sizeof(title), recent->title, 30);
+            time_t last = (time_t)shelf_last_time(book);
+            struct tm *tm = localtime(&last);
+            if (tm && last > 0) strftime(when, sizeof(when), "%m-%d %H:%M", tm);
+            int chapter = app->reading.id == reader_library_book_id(book) ? app->reading.chapter : -1;
+            if (chapter >= 0)
+                snprintf(detail, sizeof(detail), "第 %d 章    %d%%    %s", chapter + 1, shelf_percent(book), when);
+            else snprintf(detail, sizeof(detail), "%d%%    %s", shelf_percent(book), when);
+            gfx_draw_rounded_rect_thick(fb, 28, 200, 424, 120, 10, 2, GFX_BLACK);
+            font_draw_text_builtin(16, fb, 46, 214, "最近阅读", GFX_BLACK);
+            font_draw_text_aligned_builtin(16, fb, 200, 214, 230, "电源键  继续阅读", FONT_ALIGN_RIGHT, GFX_BLACK);
+            font_draw_text_builtin(20, fb, 46, 249, title, GFX_BLACK);
+            font_draw_text_builtin(14, fb, 46, 287, detail, GFX_BLACK);
+        }
+    }
 
     /* Six entries in a centered 3-column by 2-row grid. */
     for (int i = 0; i < 6; i++) {
