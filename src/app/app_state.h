@@ -32,6 +32,8 @@ typedef enum {
 } app_button_t;
 
 #include <stdint.h>
+#include "app/book_search.h"
+enum { TOOL_NONE, TOOL_WORD, TOOL_SCAN, TOOL_RESULTS, TOOL_STATS, TOOL_STYLE, TOOL_IMAGES };
 
 /* Legacy progress slots and number of covers per shelf screen. */
 #define APP_BOOK_COUNT 9
@@ -72,6 +74,10 @@ typedef struct {
     int return_valid;
     reading_mark_t return_position;
     int manual_refresh;
+    int tool, tool_row, word_start, word_length, image_count;
+    int paragraph_gap, hide_header, hide_footer, progress_bar, screensaver, deep_sleep;
+    int ota_code;
+    book_search_t search;
     int file_browser_selection;
     int file_browser_error;
     int reader_library_loading;
@@ -168,6 +174,9 @@ typedef struct {
     int power_saving_enabled;
 } app_state_t;
 
+int app_tool_poll(app_state_t *app);
+void app_tool_open(app_state_t *app, int tool);
+void app_tool_button(app_state_t *app, app_button_t button);
 void app_init(app_state_t *app);
 int app_jump_limit(const app_state_t *app);
 void app_continue_reading(app_state_t *app);

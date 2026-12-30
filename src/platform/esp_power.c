@@ -54,7 +54,7 @@ void esp_power_init(int enabled) {
 }
 
 int esp_power_light_sleep(int wait_for_power_release) {
-    esp_sleep_wakeup_cause_t cause;
+    uint32_t cause;
     if (wait_for_power_release) {
         int waited_ms = 0;
         while (gpio_get_level(ESP_BUTTON_PIN_POWER) == ESP_BUTTON_ACTIVE_LEVEL &&
@@ -73,7 +73,14 @@ int esp_power_light_sleep(int wait_for_power_release) {
         ESP_LOGW(TAG, "light sleep entry failed");
         return 0;
     }
-    cause = esp_sleep_get_wakeup_cause();
+    cause = esp_sleep_get_wakeup_causes();
     ESP_LOGI(TAG, "woke from light sleep: cause=%d", (int)cause);
-    return cause == ESP_SLEEP_WAKEUP_GPIO;
+    return (cause & (1U << ESP_SLEEP_WAKEUP_GPIO)) != 0;
+}
+
+void esp_power_timed_deep_sleep(void) {
+    /* All five keys on the current PCB are outside the RTC GPIO range.
+     * Only enter this mode on explicit opt-in with a working timer. */
+    if (esp_sleep_enable_timer_wakeup(30ULL * 60 * 1000000) != ESP_OK) return;
+    esp_deep_sleep_start();
 }

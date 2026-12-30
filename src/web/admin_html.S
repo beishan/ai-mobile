@@ -1,4 +1,4 @@
-    /* Embedded admin page revision: Chinese weather location selector. */
+    /* Embedded admin page revision: bookshelf, search, screensaver and firmware controls. */
     .section .rodata.web_admin_html,"a",@progbits
     .balign 4
     .global web_admin_html_start

@@ -7,7 +7,7 @@
 #include <stdio.h>
 #include <string.h>
 
-static const char *reader_formatted_text(const char *source, int indent_enabled) {
+static const char *reader_formatted_text(const char *source, int indent_enabled, int gap) {
     static char formatted[8192];
     size_t out = 0;
     int paragraph_start = indent_enabled;
@@ -24,7 +24,10 @@ static const char *reader_formatted_text(const char *source, int indent_enabled)
             continue;
         }
         formatted[out++] = *source;
-        if (*source == '\n') paragraph_start = indent_enabled;
+        if (*source == '\n') {
+            if (gap) formatted[out++] = '\n';
+            paragraph_start = indent_enabled;
+        }
         source++;
     }
     formatted[out] = '\0';
@@ -300,7 +303,7 @@ void ui_page_reader(gfx_framebuffer_t *fb, const app_state_t *app, const font_t 
     }
     const char *body_text = reader_formatted_text(
         reader_library_page_text(app->current_book, app->reader_page),
-        app->reader_indent_enabled);
+        app->reader_indent_enabled, app->paragraph_gap);
     (void)font;
     for (int offset = 0; offset <= (app->reader_bold_enabled != 0); ++offset) {
         font_draw_text_box_spaced_family(metrics.size, app->reader_font_index, fb,
@@ -309,36 +312,38 @@ void ui_page_reader(gfx_framebuffer_t *fb, const app_state_t *app, const font_t 
                                          metrics.line_height, GFX_BLACK);
     }
     epd_expand_reader_rows(fb, metrics.top, metrics.height);
-    ui_draw_status_bar(fb, app, font);
+    if (!app->hide_header) ui_draw_status_bar(fb, app, font);
+    if (app->progress_bar)
+        gfx_fill_rect(fb, 20, 766, 440 * percent / 100, 4, GFX_BLACK);
+    if (!app->hide_footer || app->reader_pagination_failed || app->reader_page_turn_pending) {
+        gfx_fill_rect(fb, 20, 770, 440, 1, GFX_BLACK);
+        snprintf(percent_text, sizeof(percent_text), "%d", percent);
+        font_draw_text_builtin(14, fb, 28, 782, percent_text, GFX_BLACK);
+        font_draw_text_builtin(14, fb, 50, 782, "%", GFX_BLACK);
 
-    gfx_fill_rect(fb, 20, 770, 440, 1, GFX_BLACK);
-    snprintf(percent_text, sizeof(percent_text), "%d", percent);
-    font_draw_text_builtin(14, fb, 28, 782, percent_text, GFX_BLACK);
-    font_draw_text_builtin(14, fb, 50, 782, "%", GFX_BLACK);
-
-    snprintf(chapter_progress, sizeof(chapter_progress), "全书 %d / %d  |  全书还剩 %d 页",
-             current_page, total_pages, total_pages > current_page ? total_pages - current_page : 0);
-    if (app->reader_pagination_failed) {
-        font_draw_text_aligned_builtin(14, fb, 180, 782, 275, "分页失败，请重新打开",
-                                       FONT_ALIGN_RIGHT, GFX_BLACK);
-    } else if (app->reader_page_turn_pending) {
-        snprintf(chapter_progress, sizeof(chapter_progress),
-                 "下一页分页中  |  当前可读 %d 页", total_pages);
-        font_draw_text_aligned_builtin(14, fb, 180, 782, 275,
-                                       chapter_progress, FONT_ALIGN_RIGHT, GFX_BLACK);
-    } else if (app->reader_background_pagination_active) {
-        snprintf(chapter_progress, sizeof(chapter_progress), "后台分页 %d%%  |  当前可读 %d 页",
-                 app->reader_background_pagination_progress, total_pages);
-        font_draw_text_aligned_builtin(14, fb, 180, 782, 275,
-                                       chapter_progress, FONT_ALIGN_RIGHT, GFX_BLACK);
-    } else if (reader_library_is_truncated(app->current_book) && app->reader_page == total_pages - 1) {
-        font_draw_text_aligned_builtin(12, fb, 170, 782, 285,
-                                       "分页未完成", FONT_ALIGN_RIGHT, GFX_BLACK);
-    } else {
-        font_draw_text_aligned_builtin(14, fb, 250, 782, 205,
-                                       chapter_progress, FONT_ALIGN_RIGHT, GFX_BLACK);
+        snprintf(chapter_progress, sizeof(chapter_progress), "全书 %d / %d  |  全书还剩 %d 页",
+                 current_page, total_pages, total_pages > current_page ? total_pages - current_page : 0);
+        if (app->reader_pagination_failed) {
+            font_draw_text_aligned_builtin(14, fb, 180, 782, 275, "分页失败，请重新打开",
+                                           FONT_ALIGN_RIGHT, GFX_BLACK);
+        } else if (app->reader_page_turn_pending) {
+            snprintf(chapter_progress, sizeof(chapter_progress),
+                     "下一页分页中  |  当前可读 %d 页", total_pages);
+            font_draw_text_aligned_builtin(14, fb, 180, 782, 275,
+                                           chapter_progress, FONT_ALIGN_RIGHT, GFX_BLACK);
+        } else if (app->reader_background_pagination_active) {
+            snprintf(chapter_progress, sizeof(chapter_progress), "后台分页 %d%%  |  当前可读 %d 页",
+                     app->reader_background_pagination_progress, total_pages);
+            font_draw_text_aligned_builtin(14, fb, 180, 782, 275,
+                                           chapter_progress, FONT_ALIGN_RIGHT, GFX_BLACK);
+        } else if (reader_library_is_truncated(app->current_book) && app->reader_page == total_pages - 1) {
+            font_draw_text_aligned_builtin(12, fb, 170, 782, 285,
+                                           "分页未完成", FONT_ALIGN_RIGHT, GFX_BLACK);
+        } else {
+            font_draw_text_aligned_builtin(14, fb, 250, 782, 205,
+                                           chapter_progress, FONT_ALIGN_RIGHT, GFX_BLACK);
+        }
     }
-
     if (app->jump_open) {
         const char *kind[] = {"百分比", "页码", "章节"};
         char line[80];
@@ -380,7 +385,7 @@ void ui_page_reader(gfx_framebuffer_t *fb, const app_state_t *app, const font_t 
             "我的书签",
             reader_library_book_layout_complete(app->current_book) ? "进度跳转" : "进度跳转  (分页中)",
             app->return_valid ? "返回上次位置" : "暂无跳转记录",
-            "全屏刷新"
+            "全屏刷新", "全文搜索", "阅读统计", "页面样式", "封面与插图"
         };
         /* Centered menu overlay */
         int menu_w = 320;

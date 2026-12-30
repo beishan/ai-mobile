@@ -33,6 +33,7 @@ typedef struct {
     int bookshelf_layout;
     int bluetooth_enabled;
     int dictionary_enabled;
+    int paragraph_gap, hide_header, hide_footer, progress_bar, screensaver, deep_sleep;
 } app_persisted_state_t;
 
 void app_persistence_capture(const app_state_t *app, app_persisted_state_t *snapshot);

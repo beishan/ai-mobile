@@ -41,6 +41,7 @@ void ui_page_file_browser(gfx_framebuffer_t *fb, const app_state_t *app, const f
 void ui_page_bookshelf(gfx_framebuffer_t *fb, const app_state_t *app, const font_t *font);
 void ui_page_reader_settings(gfx_framebuffer_t *fb, const app_state_t *app, const font_t *font);
 void ui_page_reader_catalog(gfx_framebuffer_t *fb, const app_state_t *app, const font_t *font);
+void ui_page_tools(gfx_framebuffer_t *fb, const app_state_t *app);
 void ui_page_reader(gfx_framebuffer_t *fb, const app_state_t *app, const font_t *font);
 void ui_page_reader_font_picker(gfx_framebuffer_t *fb, const app_state_t *app, const font_t *font);
 void ui_page_weather(gfx_framebuffer_t *fb, const app_state_t *app, const font_t *font);

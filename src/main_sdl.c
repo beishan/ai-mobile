@@ -1,3 +1,4 @@
+#include "app/reading_stats.h"
 #include "app/reading_position.h"
 #include "app/shelf.h"
 #include <stdio.h>
@@ -72,6 +73,7 @@ int main(int argc, char **argv) {
 
         if (sdl_display_poll_button(&button, &quit)) {
             if (quit) {
+                reading_stats_tick(time(NULL), 0, 0, 0);
                 break;
             }
             app_handle_button(&app, button);
@@ -81,6 +83,7 @@ int main(int argc, char **argv) {
                 break;
             }
         }
+        if (app_tool_poll(&app)) render_frame(&display, &fb, &app, &font);
         SDL_Delay(16);
     }
 

@@ -112,6 +112,12 @@ void app_persistence_capture_settings(const app_state_t *app, app_persisted_stat
     snapshot->bookshelf_layout = app->bookshelf_layout;
     snapshot->bluetooth_enabled = app->bluetooth_enabled;
     snapshot->dictionary_enabled = app->dictionary_enabled;
+    snapshot->paragraph_gap = app->paragraph_gap;
+    snapshot->hide_header = app->hide_header;
+    snapshot->hide_footer = app->hide_footer;
+    snapshot->progress_bar = app->progress_bar;
+    snapshot->screensaver = app->screensaver;
+    snapshot->deep_sleep = app->deep_sleep;
 }
 
 int app_persistence_apply(app_state_t *app, const app_persisted_state_t *snapshot) {
@@ -133,6 +139,12 @@ int app_persistence_apply(app_state_t *app, const app_persisted_state_t *snapsho
     app->reader_indent_enabled = normalize_bool(snapshot->reader_indent_enabled);
     app->reader_bold_enabled = normalize_bool(snapshot->reader_bold_enabled);
     app->reader_page_turn_mode = clamp_int(snapshot->reader_page_turn_mode, 0, 2);
+    app->paragraph_gap = clamp_int(snapshot->paragraph_gap, 0, 1);
+    app->hide_header = clamp_int(snapshot->hide_header, 0, 1);
+    app->hide_footer = clamp_int(snapshot->hide_footer, 0, 1);
+    app->progress_bar = clamp_int(snapshot->progress_bar, 0, 1);
+    app->screensaver = clamp_int(snapshot->screensaver, 0, 3);
+    app->deep_sleep = clamp_int(snapshot->deep_sleep, 0, 1);
     app->reader_refresh_mode = clamp_int(snapshot->reader_refresh_mode, 0, 2);
     app->wifi_connected = normalize_bool(snapshot->wifi_connected);
     app->weather_city_index = clamp_int(snapshot->weather_city_index, 0, APP_PERSISTENCE_CITY_COUNT - 1);
@@ -305,6 +317,12 @@ int app_persistence_encode(const app_persisted_state_t *snapshot, char *buffer, 
         }
         written += extra;
     }
+    int styles = snprintf(buffer + written, buffer_size - (size_t)written,
+                          "options=%d,%d,%d,%d,%d,%d\n", snapshot->paragraph_gap,
+                          snapshot->hide_header, snapshot->hide_footer, snapshot->progress_bar,
+                          snapshot->screensaver, snapshot->deep_sleep);
+    if (styles < 0 || (size_t)styles >= buffer_size - (size_t)written) return -1;
+    written += styles;
     return reading_encode(&snapshot->reading, buffer + written, buffer_size - (size_t)written);
 }
 
@@ -482,6 +500,14 @@ parsed_ok:
                    &parsed.dictionary_enabled, &extra) == 1) {
             consumed += extra;
         }
+    }
+    if (!strncmp(buffer + consumed, "options=", 8)) {
+        int extra = 0;
+        if (sscanf(buffer + consumed, "options=%1d,%1d,%1d,%1d,%1d,%1d\n%n",
+                   &parsed.paragraph_gap, &parsed.hide_header, &parsed.hide_footer,
+                   &parsed.progress_bar, &parsed.screensaver, &parsed.deep_sleep, &extra) != 6)
+            return -1;
+        consumed += extra;
     }
     if (parsed.version == 1) {
         parsed.reader_margin_index = 1;

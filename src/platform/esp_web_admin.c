@@ -1,3 +1,7 @@
+#include "esp_heap_caps.h"
+#include "platform/esp_upgrade.h"
+#include "app/reader_library_path.h"
+#include "app/shelf.h"
 #include "platform/file_commit.h"
 #include "platform/upload_stream.h"
 #include "app/reader_index.h"
@@ -47,6 +51,81 @@ static int admin_provisioning;
 static int admin_books_changed;
 static portMUX_TYPE admin_change_lock = portMUX_INITIALIZER_UNLOCKED;
 
+/* The HTTP task never follows live reader pointers while a library is reloaded. */
+typedef struct {
+    char name[256];
+    int percent, favorite;
+} web_book_t;
+
+static web_book_t *published;
+static int published_count, transfer_active, can_search;
+static char search_text[65];
+
+static int compare_book(const void *left, const void *right) {
+    const web_book_t *a = left, *b = right;
+    return strcmp(a->name, b->name);
+}
+
+static int compare_name(const void *key, const void *item) {
+    const web_book_t *book = item;
+    return strcmp(key, book->name);
+}
+
+void esp_web_admin_publish(const app_state_t *a, int rebuild) {
+    int count = reader_library_shelf_count();
+    if (rebuild) {
+        web_book_t *next = heap_caps_calloc(count, sizeof(*next), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (next) {
+            for (int i = 0; i < count; ++i) {
+                snprintf(next[i].name, sizeof(next[i].name), "%s",
+                         reader_path_basename(reader_library_book_path(i)));
+                next[i].percent = shelf_percent(i);
+                next[i].favorite = shelf_favorite(i);
+            }
+            qsort(next, count, sizeof(*next), compare_book);
+        }
+        storage_io_lock(STORAGE_IO_BACKGROUND);
+        free(published);
+        published = next;
+        published_count = next ? count : 0;
+        storage_io_unlock();
+    }
+    int book = a->current_book;
+    int complete = reader_library_book_layout_complete(book);
+    int pages = reader_library_page_count(book);
+    if (complete && pages && !a->reader_resume_pending) {
+        storage_io_lock(STORAGE_IO_BACKGROUND);
+        if (book >= 0 && book < count && published_count && a->reading.id == reader_library_book_id(book)) {
+            const char *name = reader_path_basename(reader_library_book_path(book));
+            web_book_t *row = bsearch(name, published, published_count, sizeof(*published), compare_name);
+            if (row) row->percent = (int)((a->reader_page + 1LL) * 100 / pages);
+        }
+        storage_io_unlock();
+    }
+    portENTER_CRITICAL(&admin_change_lock);
+    can_search = a->page == APP_PAGE_READER && a->tool == TOOL_WORD && complete;
+    if (!can_search) search_text[0] = 0;
+    portEXIT_CRITICAL(&admin_change_lock);
+}
+
+int esp_web_admin_take_search(char keyword[65]) {
+    portENTER_CRITICAL(&admin_change_lock);
+    int ready = can_search && search_text[0];
+    if (ready) {
+        memcpy(keyword, search_text, sizeof(search_text));
+        can_search = search_text[0] = 0;
+    }
+    portEXIT_CRITICAL(&admin_change_lock);
+    return ready;
+}
+
+int esp_web_admin_busy(void) {
+    portENTER_CRITICAL(&admin_change_lock);
+    int active = transfer_active;
+    portEXIT_CRITICAL(&admin_change_lock);
+    return active || esp_upgrade_busy();
+}
+
 static void set_json(httpd_req_t *req) {
     httpd_resp_set_type(req, "application/json; charset=utf-8");
     httpd_resp_set_hdr(req, "Cache-Control", "no-store");
@@ -72,16 +151,31 @@ static void url_decode(char *text) {
 }
 
 static int read_request_body(httpd_req_t *req, char *buffer, size_t capacity) {
-    int received = 0;
+    int received = 0, timeouts = 0;
     if (req->content_len <= 0 || (size_t)req->content_len >= capacity) return -1;
     while (received < req->content_len) {
         int result = httpd_req_recv(req, buffer + received, req->content_len - received);
-        if (result == HTTPD_SOCK_ERR_TIMEOUT) continue;
+        if (result == HTTPD_SOCK_ERR_TIMEOUT && ++timeouts < 3) continue;
+        timeouts = 0;
         if (result <= 0) return -1;
         received += result;
     }
     buffer[received] = '\0';
     return received;
+}
+
+static esp_err_t search_handler(httpd_req_t *req) {
+    char text[65];
+    int n = read_request_body(req, text, sizeof(text));
+    if (n <= 0 || (int)strlen(text) != n || strpbrk(text, "\r\n"))
+        return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "invalid keyword");
+    portENTER_CRITICAL(&admin_change_lock);
+    int ready = can_search;
+    if (ready) memcpy(search_text, text, n+1);
+    portEXIT_CRITICAL(&admin_change_lock);
+    if (!ready) return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "open search on reader first");
+    set_json(req);
+    return httpd_resp_sendstr(req, "{\"ok\":true}");
 }
 
 static int form_value(const char *body, const char *key, char *dest, size_t dest_size) {
@@ -133,6 +227,7 @@ static int filename_matches_type(const char *type, const char *name) {
     if (strcmp(type, "books") == 0) {
         return safe_filename(name, ".txt") || safe_filename(name, ".epub");
     }
+    if (!strcmp(type, "screen")) return !strcmp(name, "sleep.jpg");
     if (strcmp(type, "fonts") == 0) return safe_filename(name, ".bin");
     return 0;
 }
@@ -141,6 +236,7 @@ static const char *directory_for_type(const char *type) {
     if (strcmp(type, "books") == 0) {
         return BOOK_DIRECTORY;
     }
+    if (!strcmp(type, "screen")) return ESP_SD_MOUNT_POINT;
     if (strcmp(type, "fonts") == 0) {
         return FONT_DIRECTORY;
     }
@@ -221,7 +317,7 @@ static esp_err_t wifi_scan_handler(httpd_req_t *req) {
         snprintf(item, sizeof(item), "%s{\"ssid\":\"%s\",\"rssi\":%d,\"secure\":%s}",
                  i ? "," : "", ssid, networks[i].rssi,
                  networks[i].secure ? "true" : "false");
-        httpd_resp_sendstr_chunk(req, item);
+        if (httpd_resp_sendstr_chunk(req, item) != ESP_OK) return ESP_FAIL;
     }
     if (httpd_resp_send_chunk(req, "]", 1) != ESP_OK) return ESP_FAIL;
     return httpd_resp_send_chunk(req, NULL, 0);
@@ -322,10 +418,25 @@ static esp_err_t files_list_handler(httpd_req_t *req) {
         snprintf(path, sizeof(path), "%s/%s", directory, entry->d_name);
         if (stat(path, &info) != 0 || S_ISDIR(info.st_mode)) continue;
         json_escape(entry->d_name, escaped, sizeof(escaped));
-        snprintf(item, sizeof(item), "%s{\"name\":\"%s\",\"size\":%lu}",
-                 first ? "" : ",", escaped, (unsigned long)info.st_size);
+        int percent = -1, favorite = 0;
+        if (!strcmp(type, "books") && published_count) {
+            web_book_t *row = bsearch(entry->d_name, published, published_count, sizeof(*published), compare_name);
+            if (row) {
+                percent = row->percent;
+                favorite = row->favorite;
+            }
+        }
+        snprintf(item, sizeof(item), "%s{\"name\":\"%s\",\"size\":%lu,\"percent\":%d,\"favorite\":%d}",
+                 first ? "" : ",", escaped, (unsigned long)info.st_size, percent, favorite);
         first = 0;
-        httpd_resp_sendstr_chunk(req, item);
+        storage_io_unlock();
+        esp_err_t sent = httpd_resp_sendstr_chunk(req, item);
+        storage_io_lock(STORAGE_IO_FOREGROUND);
+        if (sent != ESP_OK) {
+            closedir(dir);
+            storage_io_unlock();
+            return ESP_FAIL;
+        }
     }
     if (dir != NULL) closedir(dir);
     storage_io_unlock();
@@ -337,7 +448,7 @@ static int receive_upload(void *context, char *buffer, int length) {
     return httpd_req_recv(context, buffer, length);
 }
 
-static esp_err_t file_upload_handler(httpd_req_t *req) {
+static esp_err_t upload_file(httpd_req_t *req) {
     char type[16];
     char name[256];
     char path[512];
@@ -368,10 +479,11 @@ static esp_err_t file_upload_handler(httpd_req_t *req) {
     }
     name[name_length] = '\0';
     remaining -= name_length;
-    if (!filename_matches_type(type, name)) {
+    if ((int)strlen(name) != name_length || !filename_matches_type(type, name)) {
         return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "unsupported filename");
     }
     max_size = strcmp(type, "books") == 0 ? 32U * 1024U * 1024U : 16U * 1024U * 1024U;
+    if (!strcmp(type, "screen")) max_size = 2U * 1024 * 1024;
     if (remaining <= 0 || (size_t)remaining > max_size) {
         return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "file size rejected");
     }
@@ -410,6 +522,17 @@ static esp_err_t file_upload_handler(httpd_req_t *req) {
     ESP_LOGI(TAG, "uploaded %s", path);
     set_json(req);
     return httpd_resp_sendstr(req, "{\"ok\":true,\"library_refreshing\":true}");
+}
+
+static esp_err_t file_upload_handler(httpd_req_t *req) {
+    portENTER_CRITICAL(&admin_change_lock);
+    transfer_active = 1;
+    portEXIT_CRITICAL(&admin_change_lock);
+    esp_err_t result = upload_file(req);
+    portENTER_CRITICAL(&admin_change_lock);
+    transfer_active = 0;
+    portEXIT_CRITICAL(&admin_change_lock);
+    return result;
 }
 
 static esp_err_t file_delete_handler(httpd_req_t *req) {
@@ -483,16 +606,22 @@ int esp_web_admin_start(int sd_mounted, int provisioning_mode) {
         {.uri = "/api/files", .method = HTTP_GET, .handler = files_list_handler},
         {.uri = "/api/upload", .method = HTTP_POST, .handler = file_upload_handler},
         {.uri = "/api/files", .method = HTTP_DELETE, .handler = file_delete_handler},
+        {.uri = "/api/version", .method = HTTP_GET, .handler = esp_upgrade_version},
+        {.uri = "/api/upgrade", .method = HTTP_POST, .handler = esp_upgrade_receive},
+        {.uri = "/api/search", .method = HTTP_POST, .handler = search_handler},
         {.uri = "/*", .method = HTTP_GET, .handler = root_handler}
     };
     admin_sd_mounted = sd_mounted;
     admin_provisioning = provisioning_mode;
     if (admin_server != NULL) return 0;
     if (sd_mounted) {
+        storage_io_lock(STORAGE_IO_BACKGROUND);
+        file_commit_recover(ESP_SD_MOUNT_POINT "/sleep.jpg");
+        storage_io_unlock();
         mkdir(BOOK_DIRECTORY, 0775);
         mkdir(FONT_DIRECTORY, 0775);
     }
-    config.stack_size = 8192;
+    config.stack_size = 10240;
     config.max_uri_handlers = 12;
     config.uri_match_fn = httpd_uri_match_wildcard;
     config.lru_purge_enable = true;

@@ -1,5 +1,8 @@
 #define _DARWIN_C_SOURCE
 #define _POSIX_C_SOURCE 200809L
+#include "platform/firmware_policy.h"
+#include "ui/reader_image.h"
+#include "app/reading_stats.h"
 #include "app/app_persistence.h"
 #include "app/file_browser.h"
 #include "app/shelf.h"
@@ -340,7 +343,7 @@ static void test_navigation_and_cache(void) {
     /* Recreate the on-disk state immediately after saving a page boundary. */
     reader_metrics_t m = reader_metrics(&app);
     reader_layout_t layout = {m.size, app.reader_font_index, m.width, m.height, m.line_height,
-                              app.reader_indent_enabled, app.reader_bold_enabled};
+                              app.reader_indent_enabled, app.reader_bold_enabled, 0};
     reader_book_slot_t partial = {.cache_enabled = 1, .id = id, .page_count = 2048,
                                   .chapter_count = 205};
     strcpy(partial.content_path, "./zz-moved.txt");
@@ -484,18 +487,116 @@ static void test_upload_while_reading(void) {
     puts("Upload interleaving, retries, timeout and disconnect rollback passed");
 }
 
+static void test_stats_and_firmware(void) {
+    struct tm start = {.tm_year=126, .tm_mon=2, .tm_mday=1, .tm_hour=23, .tm_min=59,
+                       .tm_sec=57, .tm_isdst=-1};
+    time_t t = mktime(&start);
+    reading_stats_init(".");
+    reading_stats_tick(t, 1, 1, 0);
+    reading_stats_tick(t+9, 1, 1, 3);
+    reading_stats_tick(t+119, 1, 0, 0);
+    reading_stats_tick(t+135, 0, 0, 0);
+    reading_stats_t s = reading_stats_get(t+135);
+    assert(s.seconds == 129 && s.today == 126 && s.streak == 2 && s.pages == 3);
+    reading_stats_init(".");
+    s = reading_stats_get(t+135);
+    assert(s.seconds == 129 && s.today == 126 && s.streak == 2 && s.pages == 3);
+    assert(!reading_stats_get(t+86400*3).streak);
+    assert(firmware_upgrade_allowed("1.3.0-ssd1677", "1.3.1-ssd1677"));
+    assert(firmware_upgrade_allowed("1.9.0-hink", "1.10.0-hink"));
+    assert(!firmware_upgrade_allowed("1.3.0-hink", "2.0.0-ssd1677"));
+    assert(!firmware_upgrade_allowed("1.3.0-hink", "1.3.0-hink"));
+    assert(!firmware_upgrade_allowed("1.3.0-hink", "1.2.9-hink"));
+    assert(!firmware_upgrade_allowed("1.3.0-hink", "1..9-hink"));
+    assert(!firmware_upgrade_allowed("1.3.0-hink", "1.4.0-hink-bad"));
+    puts("Reading statistics, midnight rollover, persistence and firmware policy passed");
+}
+
+static void test_tools(void) {
+    FILE *f = fopen("search.txt","wb");
+    assert(f);
+    for (int i = 0; i < 16446; i++) fputc('a', f);
+    fputs("跨块匹配\f", f);
+    for (int i = 0; i < 68; i++) fputs("文字 检索 检索\f", f);
+    assert(!fclose(f));
+    app_state_t app;
+    app_init(&app);
+    assert(!reader_library_load_book_file(0, "search.txt"));
+    app.current_book = 0;
+    app.page = APP_PAGE_READER;
+    reading_move(&app, 0);
+    reading_complete_simulator_work(&app);
+    book_search_t s;
+    search_begin(&s, "跨块匹配");
+    assert(!search_step(&s, 0));
+    assert(search_step(&s, 0) == 1 && s.count == 1 && s.pages[0] > 0);
+    search_begin(&s, "找不到");
+    while (!search_step(&s, 0)) {}
+    assert(!s.count && s.completed == 1);
+    int page = reader_library_page_count(0) - 68;
+    reading_move(&app, page);
+    menu(&app, 7);
+    assert(app.tool == TOOL_WORD && !strcmp(app.search.keyword, "文字"));
+    for (int i = 0; i < 3; ++i) app_handle_button(&app, APP_BUTTON_DOWN);
+    assert(!strcmp(app.search.keyword,"检索"));
+    app_handle_button(&app, APP_BUTTON_HOME);
+    assert(app.tool == TOOL_SCAN);
+    app_handle_button(&app, APP_BUTTON_BACK);
+    assert(app.tool == TOOL_WORD);
+    app_handle_button(&app, APP_BUTTON_HOME);
+    while (app.tool == TOOL_SCAN) app_tool_poll(&app);
+    assert(app.tool == TOOL_RESULTS && app.search.count == 64 && app.search.more);
+    ui_render_page(&frame, &app, &font);
+    app_handle_button(&app, APP_BUTTON_UP);
+    app_handle_button(&app, APP_BUTTON_HOME);
+    while (app.tool == TOOL_SCAN) app_tool_poll(&app);
+    assert(app.search.count == 4 && !app.search.more);
+    app_handle_button(&app, APP_BUTTON_HOME);
+    assert(!app.tool && app.reader_page == page+64);
+    menu(&app, 5);
+    assert(app.reader_page == page);
+    menu(&app, 8);
+    assert(app.tool == TOOL_STATS);
+    ui_render_page(&frame, &app, &font);
+    app_handle_button(&app, APP_BUTTON_BACK);
+    menu(&app, 9);
+    for (int i=0; i<4; i++) {
+        app_handle_button(&app, APP_BUTTON_HOME);
+        app_handle_button(&app, APP_BUTTON_DOWN);
+    }
+    assert(app.paragraph_gap && app.hide_header && app.hide_footer && app.progress_bar);
+    app_handle_button(&app, APP_BUTTON_BACK);
+    reading_complete_simulator_work(&app);
+    ui_render_page(&frame, &app, &font);
+    assert(app.reader_page == page && !app.reader_resume_pending);
+    app.page = APP_PAGE_SETTINGS;
+    app.settings_selection = 4;
+    app_handle_button(&app, APP_BUTTON_POWER);
+    app.settings_selection = 10;
+    app_handle_button(&app, APP_BUTTON_POWER);
+    reader_screensaver(&frame, &app);
+    assert(!app_persistence_save_app_file("options.dat", &app));
+    app_init(&app);
+    assert(!app_persistence_load_app_file("options.dat", &app));
+    assert(app.paragraph_gap && app.hide_header && app.hide_footer && app.progress_bar);
+    assert(app.screensaver == 1 && app.deep_sleep == 1);
+    puts("Cross-block UTF-8 search, cancellation, result paging, jump and layout settings passed");
+}
+
 int main(void) {
     char directory[] = "out/reader-XXXXXX";
     assert(font_load_default(&font));
     gfx_init(&frame);
     assert(mkdtemp(directory) && !chdir(directory));
     reading_history_init(".");
+    test_stats_and_firmware();
     test_recovery();
     test_large_library();
     test_old_snapshot_and_reflow();
     test_navigation_and_cache();
     test_shelf_and_identity();
     test_upload_while_reading();
+    test_tools();
     DIR *dir = opendir(".");
     assert(dir);
     struct dirent *entry;

@@ -83,6 +83,41 @@ while the other device is using the shared bus.
 
 A directional hold starts at 500 ms and repeats at 400 ms intervals. POWER long press remains reserved for sleep. The last-read timestamp depends on a valid device clock.
 
+## Reader tools
+
+Open a book, then press HOME to open the reading menu. BACK closes a tool.
+
+| Menu | Controls and behavior |
+|---|---|
+| 全文搜索 | Once pagination finishes, use UP/DOWN to move the start of a phrase on the current page. Hold to move ten characters. Short POWER cycles the length from one to twelve characters. HOME searches. BACK cancels a scan. Results group exact matches by page. Select 继续搜索 for the next 64 pages of results. HOME jumps and 返回上次位置 returns to the previous page. |
+| 阅读统计 | Shows today's reading time, total time, forward page turns and the current reading streak. Time pauses in menus and after two inactive minutes. Jumping or moving backward adds no turns. Reading the same pages again can add turns. The date and streak require a synchronized clock. The reader saves counters to the SD card in `.ai_mobile/activity.dat`. |
+| 页面样式 | Use UP/DOWN to select paragraph spacing, header, footer or progress bar. HOME toggles the option. Paragraph spacing changes pagination. Use 阅读设置 for external font families, font size, margins, indentation, line spacing and bold. |
+| 封面与插图 | UP/DOWN browse JPEG resources from the EPUB manifest. A declared JPEG cover appears first. The ESP32 decoder supports baseline JPEG files up to 2 MiB. The gallery displays pictures separately from the reading text. The catalog indents XHTML heading levels h1 to h6. |
+
+Older indexes rebuild on first use. EPUB headings and whitespace are extracted differently in this release. Check the restored position and bookmarks in previously opened EPUBs after upgrading.
+
+## Power and screensavers
+
+Select 电池节能模式 in system settings. HOME toggles power saving. Short POWER changes what a long POWER press does. Light sleep is the default and supports button wake. The optional timed deep sleep restarts the reader after 30 minutes. The existing five buttons use GPIO38 through GPIO42 and cannot wake this board from deep sleep. Reset the board for an earlier restart. Enable bookshelf startup resume to reopen the last shelf book on boot.
+
+Select 书架布局 and tap POWER to cycle through the current page, a static clock showing the sleep time, an EPUB cover and a custom image. Long POWER saves the reading state and shows the selected screensaver. A missing image falls back to the clock. Wait for indexing, pagination, uploads, Wi-Fi scanning and weather requests to finish before requesting sleep.
+
+## Web controls
+
+Connect to a trusted LAN and open the reader's IP in a browser. Disable power saving to keep the server available during a session. The books tab accepts multiple TXT and EPUB files, shows favorites and progress, filters names, and asks for confirmation before deleting selected visible books. Refresh progress after reindexing. The existing per-book upload limit is 32 MiB.
+
+Open 全文搜索 on the reader and wait for pagination. In the browser's 设备 tab submit a keyword of up to 64 UTF-8 bytes. View results on the reader. The same tab can convert PNG or JPEG to a 480 × 800 JPEG screensaver and upload it to `/sdcard/sleep.jpg`.
+
+## Firmware updates
+
+1. First install the full matching PlatformIO build over USB, including the rollback-capable bootloader and the two 5 MiB OTA partitions in `partitions_16mb.csv`. For an older generated `sdkconfig.<environment>`, check that `CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y` and the custom partition table are enabled before rebuilding. Preserve local configuration overrides.
+2. Use `esp32-n16r8` for SSD1677 or `esp32-n16r8-hink-e037a03-a1` for HINK. Release builds use `READER_VERSION` in the top-level CMake file and a panel suffix. Increment the numeric version for each new release.
+3. Keep external power connected. In system settings select 软件更新 and press HOME. Enter the one-use six-digit code in 设备 on the Web page within two minutes. Leaving the setting cancels the code. Reauthorize after a failed attempt.
+4. Upload the new matching application's `.pio/build/<environment>/firmware.bin`. The reader checks project, panel and version before starting the write, then validates the image in the inactive partition. It restarts after selecting the new image. Check the version again after reconnecting.
+5. The new app confirms boot after first display presentation and input task startup. The rollback-capable bootloader can restore the previous app if the new app resets before confirmation. This check does not cover failures after confirmation.
+
+The Web interface uses HTTP. The upgrade code authorizes an attempt and the image checks do not authenticate the firmware publisher. Use trusted firmware on an isolated trusted network. Keep the USB recovery path available.
+
 ## Current Firmware Status
 
 - `app_main` renders the shared UI into the 480 x 800 framebuffer.
@@ -98,6 +133,6 @@ A directional hold starts at 500 ms and repeats at 400 ms intervals. POWER long 
 - Long-press sleep powers the controller off and sends the SSD1677 deep-sleep command. The next presentation performs a hardware reset and reinitializes it.
 - On the home page, UP/DOWN redraws only the old and new selection-tile windows. Bookshelf selection and in-folder file-list navigation likewise refresh only the affected cards/rows; entering a folder reloads the list and therefore keeps a full refresh.
 - In the reader, UP/DOWN page turns redraw the text/progress area only; reader-menu changes, catalog selection, and in-place reader-setting edits also use their respective partial windows. Weather, calendar, English cards, settings, and Wi-Fi editing use bounded same-page partial windows. Entering a different page remains a full refresh.
-- The display driver automatically performs a full refresh after 12 consecutive successful partial refreshes to clean accumulated ghosting. The counter resets after every successful full refresh.
+- Balanced mode performs a full refresh after up to 12 partial updates on SSD1677 or 10 on HINK. The cumulative area limit can trigger an earlier refresh. The counter resets after every successful full refresh.
 - Before release, validate orientation, BUSY polarity, full refresh, home selection partial refresh, wake-after-sleep, and repeated refresh behavior on the exact GDEQ0426T82-compatible panel.
 - The SSD1677 behavior and BUSY polarity follow the successfully run `ping_test`; GPIOs were remapped to pins exposed by the ESP32-S3 N16R8 board.

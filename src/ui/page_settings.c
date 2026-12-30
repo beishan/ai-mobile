@@ -134,7 +134,7 @@ void ui_page_settings(gfx_framebuffer_t *fb, const app_state_t *app, const font_
         settings_draw_item(fb, 854 - page_offset, row_h, SETTINGS_ICON_INFO, "关于设备", "型号 Reader X", -1);
         settings_divider(fb, 854 + row_h - page_offset);
         settings_draw_selection(fb, app, 8, 854 + row_h - page_offset, row_h);
-        settings_draw_item(fb, 854 + row_h - page_offset, row_h, SETTINGS_ICON_UPDATE, "软件更新", "当前版本 1.2.0", -1);
+        settings_draw_item(fb, 854 + row_h - page_offset, row_h, SETTINGS_ICON_UPDATE, "软件更新", "Web OTA", -1);
 
         draw_settings_group_box(fb, group_x, 966 - page_offset, group_w, row_h * 2, 7);
         settings_draw_selection(fb, app, 9, 966 - page_offset, row_h);
@@ -148,9 +148,22 @@ void ui_page_settings(gfx_framebuffer_t *fb, const app_state_t *app, const font_
         settings_draw_dynamic_value(fb, 724 - page_offset,
                                     app->dictionary_enabled ? "Enabled" : "Disabled");
         settings_draw_dynamic_value(fb, 910 - page_offset,
-                                    app->update_check_requested ? "Checking..." : "Check now");
+                                    app->ota_code ? "OTA" : "Web OTA");
     }
 
+    const char *savers[] = {"保持页面", "时钟", "书籍封面", "自定义图片"};
+    char tip[120] = "";
+    if (app->settings_selection == 4) {
+        snprintf(tip, sizeof(tip), "电源键切换长按休眠方式    %s",
+                 app->deep_sleep ? "深睡 30 分钟" : "按键唤醒");
+        if (app->deep_sleep)
+            font_draw_text_builtin(16, fb, 42, 735, "深睡期间仅可复位或等待定时唤醒", GFX_BLACK);
+    } else if (app->settings_selection == 10) {
+        snprintf(tip, sizeof(tip), "电源键切换屏保    %s", savers[app->screensaver]);
+    } else if (app->settings_selection == 8 && app->ota_code) {
+        snprintf(tip, sizeof(tip), "升级码 %06d    两分钟内有效", app->ota_code);
+    }
+    font_draw_text_builtin(16, fb, 42, 690, tip, GFX_BLACK);
     ui_draw_status_bar(fb, app, font);
 }
 

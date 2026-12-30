@@ -41,7 +41,7 @@ typedef struct {
 static reader_page_cache_entry_t page_cache[READER_PAGE_CACHE_SIZE];
 static unsigned int page_cache_clock;
 static void invalidate_page_cache(void);
-static reader_layout_t layout = {20, 0, 424, 690, 36, 1, 0};
+static reader_layout_t layout = {20, 0, 424, 690, 36, 1, 0, 0};
 static int cache_enabled;
 static atomic_int library_size;
 static reader_library_progress_callback_t progress_callback;
@@ -206,7 +206,10 @@ static int line_is_chapter(const char *line) {
 
 static void add_chapter(reader_book_slot_t *slot, const char *line, int page) {
     size_t len;
-    if (!line_is_chapter(line)) return;
+    int depth = epub_heading_depth((unsigned char)*line);
+    if (depth && reader_path_has_epub_extension(slot->path)) line++;
+    else if (!line_is_chapter(line)) return;
+    if (!*line) return;
     if (slot->chapter_count == 0 && page > 0) {
         slot->chapters[0] = (chapter_t){0};
         snprintf(slot->chapters[0].title, READER_CHAPTER_TITLE_MAX, "正文");
@@ -218,8 +221,14 @@ static void add_chapter(reader_book_slot_t *slot, const char *line, int page) {
                        line[len - 1] == ' ' || line[len - 1] == '\t')) len--;
     if (len >= READER_CHAPTER_TITLE_MAX) len = READER_CHAPTER_TITLE_MAX - 1;
     memset(&slot->chapters[slot->chapter_count], 0, sizeof(chapter_t));
-    memcpy(slot->chapters[slot->chapter_count].title, line, len);
-    slot->chapters[slot->chapter_count].title[len] = '\0';
+    char *title = slot->chapters[slot->chapter_count].title;
+    size_t indent = depth > 1 ? (size_t)(depth - 1) * 2 : 0;
+    if (len + indent >= READER_CHAPTER_TITLE_MAX) {
+        len = READER_CHAPTER_TITLE_MAX - indent - 1;
+        while (len && ((unsigned char)line[len] & 0xc0) == 0x80) len--;
+    }
+    memset(title, ' ', indent);
+    memcpy(title + indent, line, len);
     slot->chapters[slot->chapter_count].page = page;
     slot->chapter_count++;
 }
@@ -346,7 +355,7 @@ static int index_book_with_layout(reader_book_slot_t *slot,
             line[line_len] = '\0';
             add_chapter(slot, line, line_page);
             line_len = 0;
-            line_number++;
+            line_number += 1 + active_layout->paragraph_gap;
             line_width = active_layout->indent_enabled ? active_layout->font_size * 2 : 0;
             if (line_number >= max_lines) {
                 page++;
@@ -355,6 +364,10 @@ static int index_book_with_layout(reader_book_slot_t *slot,
                 line_number = 0;
             }
             line_page = page;
+            continue;
+        }
+        if (!line_len && epub_heading_depth(cp) && reader_path_has_epub_extension(slot->path)) {
+            line[line_len++] = bytes[0];
             continue;
         }
         advance = font_measure_text_family(active_layout->font_size,
@@ -690,7 +703,7 @@ int reader_library_configure_layout(int font_size, int font_family, int content_
                                     int content_height, int line_height,
                                     int indent_enabled, int bold_enabled) {
     reader_layout_t next = {font_size, font_family, content_width, content_height, line_height,
-                            indent_enabled ? 1 : 0, bold_enabled ? 1 : 0};
+                            indent_enabled ? 1 : 0, bold_enabled ? 1 : 0, 0};
     if (memcmp(&layout, &next, sizeof(layout)) == 0) return 0;
     storage_io_lock(STORAGE_IO_BACKGROUND);
     layout = next;
@@ -811,10 +824,10 @@ int reader_library_commit_background_layout(int *book_index) {
 
 int reader_library_configure_layout_for_book(int font_size, int font_family, int content_width,
                                              int content_height, int line_height,
-                                             int indent_enabled, int bold_enabled,
+                                             int indent_enabled, int bold_enabled, int paragraph_gap,
                                              int book_index) {
     reader_layout_t next = {font_size, font_family, content_width, content_height, line_height,
-                            indent_enabled ? 1 : 0, bold_enabled ? 1 : 0};
+                            indent_enabled ? 1 : 0, bold_enabled ? 1 : 0, paragraph_gap};
     int changed = memcmp(&layout, &next, sizeof(layout)) != 0;
     if (changed) {
         storage_io_lock(STORAGE_IO_BACKGROUND);
@@ -877,6 +890,12 @@ static reader_page_cache_entry_t *load_page_cache_entry(int book_index,
     entry = &page_cache[replacement];
     read = fread(entry->text, 1, (size_t)length, page_text_stream);
     while (read > 0 && entry->text[read - 1] == '\f') read--;
+    if (reader_path_has_epub_extension(slot->path)) {
+        size_t visible = 0;
+        for (size_t i = 0; i < read; i++)
+            if (!epub_heading_depth((unsigned char)entry->text[i])) entry->text[visible++] = entry->text[i];
+        read = visible;
+    }
     entry->text[read] = '\0';
     entry->book_id = slot->id;
     entry->page_index = page_index;
@@ -927,4 +946,8 @@ int reader_library_chapter_page(int book_index, int chapter_index) {
 
 int reader_library_chapter_count(int book_index) {
     return book_index >= 0 && book_index < loaded_count ? slots[book_index].chapter_count : 0;
+}
+
+const char *reader_library_text_path(int book) {
+    return book >= 0 && book < loaded_count ? slots[book].content_path : NULL;
 }

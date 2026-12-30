@@ -1,3 +1,4 @@
+#include "app/reading_stats.h"
 #include "app/reading_position.h"
 #include "app/shelf.h"
 #include <stdio.h>
@@ -91,6 +92,7 @@ int main(void) {
     while (fgets(line, sizeof(line), stdin) != NULL) {
         app_button_t button;
         if (line[0] == 'q') {
+            reading_stats_tick(time(NULL), 0, 0, 0);
             (void)app_persistence_save_app_file(APP_STATE_PATH, &app);
             puts("bye");
             font_manager_free_all();
@@ -104,6 +106,7 @@ int main(void) {
         }
 
         app_handle_button(&app, button);
+        while (app.tool == TOOL_SCAN) (void)app_tool_poll(&app);
         reading_complete_simulator_work(&app);
         (void)app_persistence_save_app_file(APP_STATE_PATH, &app);
         if (render_and_commit(&fb, &display, &app, &font) != 0) {
@@ -113,6 +116,7 @@ int main(void) {
         }
     }
 
+    reading_stats_tick(time(NULL), 0, 0, 0);
     (void)app_persistence_save_app_file(APP_STATE_PATH, &app);
     font_manager_free_all();
     font_free(&font);

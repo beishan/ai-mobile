@@ -22,7 +22,8 @@ void ui_render_page(gfx_framebuffer_t *fb, const app_state_t *app, const font_t 
             ui_page_file_browser(fb, app, font);
             break;
         case APP_PAGE_READER:
-            ui_page_reader(fb, app, font);
+            if (app->tool) ui_page_tools(fb, app);
+            else ui_page_reader(fb, app, font);
             break;
         case APP_PAGE_READER_CATALOG:
             ui_page_reader_catalog(fb, app, font);

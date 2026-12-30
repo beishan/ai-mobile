@@ -1,3 +1,4 @@
+#include "app/reading_stats.h"
 #include "app/reading_position.h"
 #include "app/shelf.h"
 #include "app/reader_metrics.h"
@@ -19,7 +20,7 @@
 #endif
 
 #define HOME_ITEM_COUNT 6
-#define READER_MENU_COUNT 7
+#define READER_MENU_COUNT 11
 #define READER_SETTINGS_COUNT 9
 #define WEATHER_CITY_COUNT 3
 #define WEATHER_SCROLL_STEP 120
@@ -102,7 +103,7 @@ static int configure_reader_layout(const app_state_t *app) {
     reader_metrics_t metrics = reader_metrics(app);
     return reader_library_configure_layout_for_book(
         metrics.size, app->reader_font_index, metrics.width, metrics.height, metrics.line_height,
-        app->reader_indent_enabled, app->reader_bold_enabled,
+        app->reader_indent_enabled, app->reader_bold_enabled, app->paragraph_gap,
         app->current_book);
 }
 
@@ -401,7 +402,10 @@ static void handle_reader(app_state_t *app, app_button_t button) {
         } else if (button == APP_BUTTON_POWER) {
             app->reader_menu_open = 0;
         } else if (button == APP_BUTTON_HOME) {
-            if (app->reader_menu_selection == 0) {
+            if (app->reader_menu_selection >= 7 && app->reader_menu_selection < READER_MENU_COUNT) {
+                static const int tools[] = {TOOL_WORD, TOOL_STATS, TOOL_STYLE, TOOL_IMAGES};
+                app_tool_open(app, tools[app->reader_menu_selection - 7]);
+            } else if (app->reader_menu_selection == 0) {
                 app->reader_menu_open = 0;
                 app->reader_catalog_open = 0;
                 app->reader_catalog_selection = app->reading.chapter > 0 ? app->reading.chapter : 0;
@@ -485,6 +489,7 @@ static void handle_reader_catalog(app_state_t *app, app_button_t button) {
 }
 
 static void reset_reader_settings(app_state_t *app) {
+    app->paragraph_gap = app->hide_header = app->hide_footer = app->progress_bar = 0;
     app->reader_font_index = 0;
     app->font_size_index = 2;
     app->line_spacing_index = 2;
@@ -506,8 +511,10 @@ void app_finish_background_pagination(app_state_t *app, int book_index) {
     app->reader_pagination_failed = 0;
     if (app->reading.id == reader_library_book_id(book_index)) reading_resume(app);
     else sync_reader_page(app);
-    if (app->reader_page_turn_pending && app->reader_page + 1 < total)
+    if (app->reader_page_turn_pending && app->reader_page + 1 < total) {
         reading_move(app, app->reader_page + 1);
+        reading_stats_tick(time(NULL), app->page == APP_PAGE_READER, 1, 1);
+    }
     app->reader_page_turn_pending = 0;
 }
 
@@ -855,7 +862,17 @@ int app_apply_pending_reader_layout(app_state_t *app) {
     return 1;
 }
 
-void app_handle_button(app_state_t *app, app_button_t button) {
+static void dispatch_button(app_state_t *app, app_button_t button) {
+    if (app && app->page == APP_PAGE_READER && app->tool) {
+        app_tool_button(app, button);
+        return;
+    }
+    if (app && app->page == APP_PAGE_SETTINGS && button == APP_BUTTON_POWER &&
+        (app->settings_selection == 4 || app->settings_selection == 10)) {
+        if (app->settings_selection == 4) app->deep_sleep ^= 1;
+        if (app->settings_selection == 10) app->screensaver = (app->screensaver + 1) % 4;
+        return;
+    }
     if (app == NULL) {
         return;
     }
@@ -977,4 +994,19 @@ void app_handle_button(app_state_t *app, app_button_t button) {
             handle_secondary_page(app, button);
             break;
     }
+}
+
+void app_handle_button(app_state_t *app, app_button_t button) {
+    if (!app) return;
+    int old = app->reader_page;
+    int turn = app->page == APP_PAGE_READER && !app->reader_menu_open &&
+        !app->tool && !app->jump_open && !app->bookmark_list_open &&
+        (button == APP_BUTTON_DOWN || button == APP_BUTTON_DOWN_HOLD);
+    dispatch_button(app, button);
+    if (app->page != APP_PAGE_SETTINGS || app->settings_selection != 8)
+        app->update_check_requested = 0;
+    int reading = app->page == APP_PAGE_READER && !app->reader_menu_open &&
+        !app->tool && !app->jump_open && !app->bookmark_list_open && !app->reader_resume_pending;
+    reading_stats_tick(time(NULL), reading, 1, turn && app->reader_page > old ?
+                       (unsigned)(app->reader_page - old) : 0);
 }

@@ -6,10 +6,14 @@ SDL_LIBS := $(shell sdl2-config --libs)
 HINK_BIN := out/test_hink
 TEST_BIN := tests/test_runner
 READER_TEST_BIN := out/test_reading
-UI_SRCS := src/ui/pages.c src/ui/page_simple.c src/ui/page_layout.c src/ui/icons.c \
+JPEG_LIBS := $(shell pkg-config --libs libturbojpeg 2>/dev/null)
+ifneq ($(strip $(JPEG_LIBS)),)
+JPEG_FLAGS := -DUSE_TURBOJPEG $(shell pkg-config --cflags libturbojpeg)
+endif
+UI_SRCS := src/ui/reader_image.c src/ui/pages.c src/ui/page_simple.c src/ui/page_layout.c src/ui/icons.c \
            src/ui/page_common.c src/ui/page_home.c src/ui/page_library.c src/ui/page_reader.c \
            src/ui/page_weather.c src/ui/page_calendar.c src/ui/page_settings.c src/ui/page_wifi.c
-COMMON_SRCS := src/platform/file_commit.c src/app/reading_position.c src/app/shelf.c src/gfx/gfx.c src/platform/epd_frame.c src/platform/input_debounce.c src/platform/storage_io.c \
+COMMON_SRCS := src/app/book_search.c src/app/reading_stats.c src/app/reader_tools.c src/ui/page_tools.c src/platform/file_commit.c src/app/reading_position.c src/app/shelf.c src/gfx/gfx.c src/platform/epd_frame.c src/platform/input_debounce.c src/platform/storage_io.c \
                src/platform/esp_time_sync_host.c src/app/app_state.c src/app/app_page_names.c \
                src/app/app_persistence.c src/app/file_browser.c src/app/reader_library.c src/app/reader_index.c \
                src/app/reader_library_path.c src/app/epub_reader.c src/font/font.c \
@@ -32,7 +36,7 @@ test: test-panels $(TEST_BIN) $(READER_TEST_BIN)
 
 $(READER_TEST_BIN): tests/test_reading.c $(COMMON_SRCS) $(COMMON_HEADERS)
 	mkdir -p out
-	$(CC) $(CFLAGS) -DREADER_TEST_CACHE tests/test_reading.c $(COMMON_SRCS) -lz -o $@
+	$(CC) $(CFLAGS) -DREADER_TEST_CACHE tests/test_reading.c $(COMMON_SRCS) $(JPEG_FLAGS) $(JPEG_LIBS) -lz -o $@
 
 PANEL_TEST_SRCS := tests/test_panel_config.c src/platform/epd_frame.c src/gfx/gfx.c
 HINK_FLAGS := -DEPD_PANEL_MODEL=EPD_PANEL_HINK_E037A03_A1
@@ -52,19 +56,19 @@ out/test_hink_panel: $(PANEL_TEST_SRCS) src/platform/il0324.c $(COMMON_HEADERS)
 HINK_SRCS := tests/test_hink.c $(COMMON_SRCS)
 $(HINK_BIN): $(HINK_SRCS) $(COMMON_HEADERS)
 	mkdir -p out
-	$(CC) $(CFLAGS) $(HINK_FLAGS) $(HINK_SRCS) -lz -o $@
+	$(CC) $(CFLAGS) $(HINK_FLAGS) $(HINK_SRCS) $(JPEG_FLAGS) $(JPEG_LIBS) -lz -o $@
 
 test-external-font: $(EXT_FONT_TEST_BIN)
 	./$(EXT_FONT_TEST_BIN)
 
 reader_sim: $(SIM_SRCS) $(COMMON_HEADERS)
-	$(CC) $(CFLAGS) -DREADER_SIM_CACHE $(SIM_SRCS) -lz -o reader_sim
+	$(CC) $(CFLAGS) -DREADER_SIM_CACHE $(SIM_SRCS) $(JPEG_FLAGS) $(JPEG_LIBS) -lz -o reader_sim
 
 reader_sim_sdl: $(SDL_SIM_SRCS) $(COMMON_HEADERS)
-	$(CC) $(CFLAGS) -DREADER_SIM_CACHE $(SDL_CFLAGS) $(SDL_SIM_SRCS) $(SDL_LIBS) -lz -o reader_sim_sdl
+	$(CC) $(CFLAGS) -DREADER_SIM_CACHE $(SDL_CFLAGS) $(SDL_SIM_SRCS) $(SDL_LIBS) $(JPEG_FLAGS) $(JPEG_LIBS) -lz -o reader_sim_sdl
 
 $(TEST_BIN): $(TEST_SRCS) $(COMMON_HEADERS)
-	$(CC) $(CFLAGS) $(SDL_CFLAGS) $(TEST_SRCS) $(SDL_LIBS) -lz -o $(TEST_BIN)
+	$(CC) $(CFLAGS) $(SDL_CFLAGS) $(TEST_SRCS) $(SDL_LIBS) $(JPEG_FLAGS) $(JPEG_LIBS) -lz -o $(TEST_BIN)
 
 $(EXT_FONT_TEST_BIN): $(EXT_FONT_TEST_SRCS)
 	mkdir -p out

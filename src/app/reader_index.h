@@ -42,7 +42,7 @@ typedef struct {
     int content_height;
     int line_height;
     int indent_enabled;
-    int bold_enabled;
+    int bold_enabled, paragraph_gap;
 } reader_layout_t;
 
 /* State at a page boundary, including a possibly wrapped chapter heading. */

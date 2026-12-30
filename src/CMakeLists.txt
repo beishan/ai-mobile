@@ -1,5 +1,9 @@
 idf_component_register(
     SRCS
+        "app/book_search.c"
+        "app/reading_stats.c"
+        "app/reader_tools.c"
+        "ui/page_tools.c"
         "main_esp.c"
         "platform/esp_state_store.c"
         "platform/esp_device_services.c"
@@ -17,6 +21,7 @@ idf_component_register(
         "app/reader_library_path.c"
         "app/epub_reader.c"
         "ui/pages.c"
+        "ui/reader_image.c"
         "ui/page_common.c"
         "ui/page_home.c"
         "ui/page_library.c"
@@ -45,6 +50,7 @@ idf_component_register(
         "platform/esp_power.c"
         "platform/esp_config_backup.c"
         "platform/esp_web_admin.c"
+        "platform/esp_upgrade.c"
         "web/admin_html.S"
     INCLUDE_DIRS
         "."
@@ -56,6 +62,9 @@ idf_component_register(
         freertos
         esp_event
         esp_timer
+        app_update
+        esp_app_format
+        esp_hw_support
         esp_netif
         esp_rom
         esp_wifi

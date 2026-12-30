@@ -24,7 +24,10 @@ make reader_sim_sdl
 ```bash
 make test
 make test-external-font
+node tests/test_admin.js
 ```
+
+The Web tests use Node 18+ with mocked requests. For JPEG previews in desktop builds, install libjpeg-turbo with pkg-config metadata before building. ESP32 uses the on-chip JPEG decoder.
 
 The reader tests build isolated libraries of 100, 500 and 1,000 books. A 55,000-page fixture covers cache recovery, resuming from an interrupted index, jumps and late chapters. Other tests cover bookmarks, renamed and replaced files, sorting, recent books and simulated upload stalls.
 
@@ -57,6 +60,10 @@ Controls:
 - `q`: quit.
 
 The headless simulator writes the latest 480 x 800 frame to `out/frame.ppm`.
+
+## Reader tools and updates
+
+The [operation manual](docs/OPERATION_MANUAL.md#reader-tools) covers full-text search, statistics, page styles, EPUB images, screensavers, timed deep sleep and Web controls. Install the matching bootloader and partition table over USB before using [Web firmware updates](docs/OPERATION_MANUAL.md#firmware-updates). The default light sleep supports waking with the buttons. Timed deep sleep requires a reset or a 30-minute wait on this board.
 
 ## Current Modules
 

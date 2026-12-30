@@ -351,10 +351,12 @@ static int tag_name_is(const char *tag, size_t len, const char *name, int *closi
            (len == name_len || isspace((unsigned char)tag[name_len]) || tag[name_len] == '/' || tag[name_len] == '>');
 }
 
+/* Preserve heading depth in the cached text so pagination and the
+ * catalog see identical line boundaries on every reopen. */
 static int html_to_text(FILE *output, const unsigned char *html, size_t size) {
     size_t i = 0;
     int last_newline = 1;
-    int suppressed = 0;
+    int suppressed = 0, whitespace = 0;
     while (i < size) {
         if (html[i] == '<') {
             size_t end = i + 1;
@@ -369,10 +371,19 @@ static int html_to_text(FILE *output, const unsigned char *html, size_t size) {
                 if (fputc('\n', output) == EOF) return -1;
                 last_newline = 1;
             }
+            const char *tag = (const char *)html + i + 1;
+            if (!suppressed && end >= i + 3 && (tag[0] == 'h' || tag[0] == 'H') &&
+                tag[1] >= '1' && tag[1] <= '6' &&
+                (tag[2] == '>' || isspace((unsigned char)tag[2]))) {
+                if (fputc(EPUB_HEADING_BASE + tag[1] - '0', output) == EOF) return -1;
+                whitespace = 1;
+                last_newline = 0;
+            }
             i = end + 1;
         } else if (suppressed) {
             i++;
         } else if (html[i] == '&') {
+            whitespace = 0;
             size_t end = i + 1;
             while (end < size && end - i < 16 && html[end] != ';') end++;
             if (end < size && html[end] == ';') {
@@ -388,7 +399,8 @@ static int html_to_text(FILE *output, const unsigned char *html, size_t size) {
             unsigned char ch = html[i++];
             if (ch == '\r') continue;
             if (ch == '\n' || ch == '\t') ch = ' ';
-            if (ch == ' ' && last_newline) continue;
+            if (ch == ' ' && (last_newline || whitespace)) continue;
+            whitespace = ch == ' ';
             if (fputc(ch, output) == EOF) return -1;
             last_newline = ch == '\n';
         }
@@ -468,9 +480,10 @@ int epub_extract_text(const char *epub_path, const char *text_path,
         if (href == NULL || join_resource_path(opf_path, href, resource_path, sizeof(resource_path)) != 0) continue;
         html = zip_read_entry(archive, resource_path, &size);
         if (html == NULL) continue;
-        if (html_to_text(output, html, size) == 0) written_sections++;
+        int ok = html_to_text(output, html, size) == 0;
+        written_sections++;
         free(html);
-        if (fputc('\n', output) == EOF) goto cleanup;
+        if (!ok || fputc('\n', output) == EOF) goto cleanup;
     }
     if (written_sections > 0 && fflush(output) == 0) result = 0;
 cleanup:
@@ -482,4 +495,54 @@ cleanup:
     if (archive != NULL) fclose(archive);
     if (result != 0) remove(text_path);
     return result;
+}
+
+int epub_images(const char *path, int index, unsigned char **data, size_t *length) {
+    if (!path || index < 0 || (data && !length)) return 0;
+    if (data) *data = NULL;
+    FILE *f = fopen(path, "rb");
+    if (!f) return 0;
+    size_t n;
+    int count = 0;
+    char opf_path[EPUB_PATH_MAX], cover[96] = "";
+    char *container = (char *)zip_read_entry(f, "META-INF/container.xml", &n);
+    char *opf = NULL;
+    const char *root = container ? strstr(container, "<rootfile ") : NULL;
+    const char *end = root ? strchr(root, '>') : NULL;
+    if (!end || xml_attribute(root, end, "full-path", opf_path, sizeof(opf_path))) goto done;
+    percent_decode(opf_path);
+    normalize_zip_path(opf_path, sizeof(opf_path));
+    opf = (char *)zip_read_entry(f, opf_path, &n);
+    if (!opf) goto done;
+    for (const char *p = opf; (p = strstr(p, "<meta ")) && (end = strchr(p, '>')); p = end+1) {
+        char name[32];
+        if (!xml_attribute(p, end, "name", name, sizeof(name)) && !strcmp(name, "cover"))
+            (void)xml_attribute(p, end, "content", cover, sizeof(cover));
+    }
+    for (int pass = 0; pass < 2; pass++) {
+        for (const char *p = opf; (p = strstr(p, "<item")) && (end = strchr(p, '>')); p = end+1) {
+            char href[EPUB_PATH_MAX], id[96] = "", props[128] = "";
+            if (xml_attribute(p, end, "href", href, sizeof(href))) continue;
+            const char *ext = strrchr(href, '.');
+            if (!ext || (strcasecmp(ext, ".jpg") && strcasecmp(ext, ".jpeg"))) continue;
+            (void)xml_attribute(p, end, "id", id, sizeof(id));
+            (void)xml_attribute(p, end, "properties", props, sizeof(props));
+            int first = strstr(props, "cover-image") || (*cover && !strcmp(id, cover)) ||
+                        (!*cover && !strcasecmp(id, "cover"));
+            if (first != (pass == 0)) continue;
+            if (count++ == index && data) {
+                char member[EPUB_PATH_MAX];
+                zip_entry_t entry;
+                if (!join_resource_path(opf_path, href, member, sizeof(member)) &&
+                    !zip_find_entry(f, member, &entry) && entry.uncompressed_size <= 2U*1024*1024)
+                    *data = zip_read_entry(f, member, length);
+                goto done;
+            }
+        }
+    }
+done:
+    free(opf);
+    free(container);
+    fclose(f);
+    return count;
 }

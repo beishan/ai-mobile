@@ -162,7 +162,7 @@ int reader_index_epub_info(reader_book_slot_t *s) {
     index_header_t h;
     struct stat st;
     int ok = file && fread(&h, sizeof(h), 1, file) == 1 &&
-             h.version == 5 && h.id == s->id && h.fingerprint == s->fingerprint &&
+             h.version == 6 && h.id == s->id && h.fingerprint == s->fingerprint &&
              h.header_checksum == digest(0, &h, offsetof(index_header_t, header_checksum)) &&
              !stat(s->content_path, &st) && (uint64_t)st.st_size == h.length &&
              !h.title[sizeof(h.title)-1] && !h.author[sizeof(h.author)-1];
@@ -188,7 +188,7 @@ int reader_index_save(const reader_book_slot_t *s, const reader_layout_t *layout
     struct stat st;
     if (stat(s->content_path, &st)) return -1;
     index_header_t h = {0};
-    h.version = 5;
+    h.version = 6;
     h.id = s->id;
     h.fingerprint = s->fingerprint;
     h.layout = *layout;
@@ -231,7 +231,7 @@ static int load_index(reader_book_slot_t *s, const reader_layout_t *layout,
     int ok = 0;
     reader_book_slot_t *temp = calloc(1, sizeof(*temp));
     if (!temp || fread(&h, sizeof(h), 1, file) != 1 ||
-        h.version != 5 || h.id != s->id || h.fingerprint != s->fingerprint ||
+        h.version != 6 || h.id != s->id || h.fingerprint != s->fingerprint ||
         h.header_checksum != digest(0, &h, offsetof(index_header_t, header_checksum)) ||
         h.length != (uint64_t)text.st_size || memcmp(&h.layout, layout, sizeof(*layout)) ||
         strncmp(h.family, font_manager_family_name(layout->font_family), sizeof(h.family)) ||

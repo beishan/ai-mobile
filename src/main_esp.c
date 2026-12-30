@@ -1,3 +1,8 @@
+#include "platform/esp_weather.h"
+#include "esp_system.h"
+#include "platform/esp_upgrade.h"
+#include "ui/reader_image.h"
+#include "app/reading_stats.h"
 #include "platform/file_commit.h"
 #include "app/shelf.h"
 #include "app/power_policy.h"
@@ -128,7 +133,8 @@ void app_main(void) {
     int64_t render_start_us = esp_timer_get_time();
     ui_render_page(fb, &app, &font);
     int64_t present_start_us = esp_timer_get_time();
-    if (esp_display_present(&display, fb) != 0) {
+    int first_frame_ok = esp_display_present(&display, fb) == 0;
+    if (!first_frame_ok) {
         ESP_LOGE(TAG, "failed to present first frame");
     } else {
         int64_t visible_us = esp_timer_get_time();
@@ -158,7 +164,13 @@ void app_main(void) {
 
     ESP_LOGI(TAG, "input loop ready: %lldms",
              (long long)((esp_timer_get_time() - boot_start_us) / 1000));
+    esp_upgrade_confirm(first_frame_ok && display.hardware_ready && input.event_queue && input.scan_task_started);
     while (1) {
+        if (esp_upgrade_reboot_due()) {
+            reading_stats_tick(time(NULL), 0, 0, 0);
+            (void)esp_store_save_now(&app);
+            esp_restart();
+        }
         app_button_t button;
         int button_repeat_count = 1;
         esp_async_library_snapshot_t library_snapshot = esp_async_library_snapshot();
@@ -196,6 +208,7 @@ void app_main(void) {
             app.reader_library_loading = 0;
             app.reader_library_progress = 100;
             esp_store_finish_reindex(&app);
+            esp_web_admin_publish(&app, 1);
             if (first_index && app.page == APP_PAGE_HOME && shelf_auto_resume())
                 app_continue_reading(&app);
             first_index = 0;
@@ -231,6 +244,7 @@ void app_main(void) {
             app.reader_background_pagination_progress = 100;
             if (commit_result > 0) {
                 app_finish_background_pagination(&app, completed_book);
+                esp_web_admin_publish(&app, 0);
                 esp_store_schedule(&app);
                 ESP_LOGI(TAG, "background pagination complete for book %d", completed_book);
                 if (app.page == APP_PAGE_READER && app.current_book == completed_book) {
@@ -289,12 +303,24 @@ void app_main(void) {
             ESP_LOGD(TAG, "button event %d on page %s", button, app_page_name(app.page));
             last_activity_us = esp_timer_get_time();
             if (button == APP_BUTTON_POWER_LONG) {
-                if (esp_store_save_now(&app) != 0) {
+                if (esp_web_admin_busy() || library_snapshot.phase == ESP_ASYNC_RUNNING ||
+                    pagination_snapshot.phase == ESP_ASYNC_RUNNING || esp_weather_is_busy() ||
+                    esp_async_wifi_phase() == ESP_ASYNC_RUNNING) continue;
+                reading_stats_tick(time(NULL), 0, 0, 0);
+                if (esp_store_save_now(&app) != 0 || reading_stats_save() != 0) {
                     ESP_LOGW(TAG, "failed to save app state before sleep");
+                    continue;
+                }
+                esp_web_admin_stop();
+                if (esp_upgrade_busy()) continue;
+                app.ota_code = app.update_check_requested = esp_upgrade_authorize(0);
+                esp_time_sync_stop();
+                if (app.screensaver) {
+                    reader_screensaver(fb, &app);
+                    esp_display_present(&display, fb);
                 }
                 esp_display_sleep(&display);
-                esp_web_admin_stop();
-                esp_time_sync_stop();
+                if (app.deep_sleep) esp_power_timed_deep_sleep();
                 (void)esp_power_light_sleep(1);
                 last_activity_us = esp_timer_get_time();
                 ui_render_page(fb, &app, &font);
@@ -322,6 +348,8 @@ void app_main(void) {
             }
             display.reading_mode = app.page == APP_PAGE_READER ? app.reader_refresh_mode + 1 : 0;
             esp_services_handle_changes(&app, &previous_app);
+            if (!app.reader_library_loading)
+                esp_web_admin_publish(&app, app.shelf_revision != previous_app.shelf_revision);
             if (app.power_saving_enabled != previous_app.power_saving_enabled) {
                 esp_display_set_energy_saving(&display, app_display_energy_level(&app));
             }
@@ -348,6 +376,9 @@ void app_main(void) {
                  */
                 if (app.manual_refresh != previous_app.manual_refresh) {
                     present_result = esp_display_present(&display, fb);
+                } else if (app.tool != previous_app.tool ||
+                           app.hide_header != previous_app.hide_header) {
+                    present_result = esp_display_present_auto(&display, fb);
                 } else if (previous_page == APP_PAGE_SETTINGS && app.page == APP_PAGE_SETTINGS &&
                     previous_app.settings_selection / APP_SETTINGS_ITEMS_PER_PAGE !=
                         app.settings_selection / APP_SETTINGS_ITEMS_PER_PAGE) {
@@ -419,7 +450,20 @@ void app_main(void) {
                      (long long)(display_time_us / 1000),
                      (long long)((esp_timer_get_time() - button_started_us) / 1000));
         }
+        if (app.tool == TOOL_WORD && esp_web_admin_take_search(app.search.keyword)) {
+            search_begin(&app.search, app.search.keyword);
+            app.tool = TOOL_SCAN;
+            ui_render_page(fb, &app, &font);
+            esp_display_present_auto(&display, fb);
+        }
+        if (app_tool_poll(&app)) {
+            esp_web_admin_publish(&app, 0);
+            ui_render_page(fb, &app, &font);
+            esp_display_present_auto(&display, fb);
+        }
         esp_status_update_t update = esp_services_poll(&app);
+        if (update == ESP_STATUS_HEADER && app.page == APP_PAGE_READER &&
+            (app.hide_header || app.tool)) update = ESP_STATUS_NONE;
         if (update != ESP_STATUS_NONE) {
             int result;
             esp_display_set_energy_saving(&display, app_display_energy_level(&app));
@@ -440,7 +484,9 @@ void app_main(void) {
                 esp_services_can_sleep() &&
                 library_snapshot.phase != ESP_ASYNC_RUNNING &&
                 pagination_snapshot.phase != ESP_ASYNC_RUNNING &&
-                app.page != APP_PAGE_WIFI_SETUP) {
+                app.page != APP_PAGE_WIFI_SETUP && app.tool != TOOL_SCAN &&
+                !app.ota_code) {
+                reading_stats_tick(time(NULL), 0, 0, 0);
                 if (esp_store_flush() != 0) {
                     ESP_LOGW(TAG, "failed to flush pending state before idle sleep");
                 }
@@ -449,6 +495,6 @@ void app_main(void) {
                 }
             }
         }
-        vTaskDelay(pdMS_TO_TICKS(ESP_BUTTON_POLL_MS));
+        vTaskDelay(app.tool == TOOL_SCAN ? 1 : pdMS_TO_TICKS(ESP_BUTTON_POLL_MS));
     }
 }

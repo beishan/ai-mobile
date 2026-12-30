@@ -4,6 +4,8 @@
 #include <time.h>
 
 #include "app/app_state.h"
+#include "app/epub_reader.h"
+#include "ui/reader_image.h"
 #include "app/app_persistence.h"
 #include "app/runtime_policy.h"
 #include "app/power_policy.h"
@@ -857,6 +859,18 @@ static void test_reader_library_loads_epub_metadata_and_text(void) {
     ASSERT_TRUE(strcmp("胡安焉", book->author) == 0);
     ASSERT_TRUE(reader_library_page_count(0) > 1);
     ASSERT_TRUE(strstr(reader_library_page_text(0, 0), "Cover") != NULL);
+    ASSERT_TRUE(reader_library_chapter_count(0) > 2);
+    ASSERT_TRUE(epub_images(path, 0, NULL, NULL) > 0);
+    unsigned char *data = NULL;
+    size_t length = 0;
+    ASSERT_TRUE(epub_images(path, 0, &data, &length) > 0 && data && length > 4);
+    static gfx_framebuffer_t picture;
+    ASSERT_TRUE(!reader_draw_jpeg(&picture, data, 2, 0, GFX_HEIGHT));
+#ifdef USE_TURBOJPEG
+    ASSERT_TRUE(reader_draw_jpeg(&picture, data, length, 0, GFX_HEIGHT));
+    ASSERT_TRUE(memchr(picture.pixels, GFX_BLACK, sizeof(picture.pixels)) != NULL);
+#endif
+    free(data);
 }
 
 static void test_reader_library_loads_external_real_books(void) {

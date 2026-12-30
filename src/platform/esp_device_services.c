@@ -1,3 +1,4 @@
+#include "platform/esp_upgrade.h"
 #include "platform/esp_device_services.h"
 #include "app/runtime_policy.h"
 #include "app/power_policy.h"
@@ -168,6 +169,19 @@ int esp_services_take_scan(app_state_t *app) {
 
 void esp_services_handle_changes(app_state_t *app, const app_state_t *previous_app) {
     app_page_t previous_page = previous_app->page;
+    if (app->tool == TOOL_WORD && previous_app->tool != TOOL_WORD && !provisioning_mode &&
+        !app->power_saving_enabled) {
+        (void)esp_web_admin_start(sd_mounted, 0);
+    }
+    if (app->update_check_requested != previous_app->update_check_requested) {
+        if (provisioning_mode) app->update_check_requested = 0;
+        app->ota_code = esp_upgrade_authorize(app->update_check_requested);
+        if (app->ota_code) {
+            esp_time_sync_start();
+            (void)esp_web_admin_start(sd_mounted, 0);
+            wifi_session_deadline_us = esp_timer_get_time() + 120000000LL;
+        }
+    }
     if (previous_page != APP_PAGE_WIFI_SETUP && app->page == APP_PAGE_WIFI_SETUP) {
         esp_time_sync_start();
         (void)esp_web_admin_start(sd_mounted, provisioning_mode);
@@ -316,8 +330,12 @@ esp_status_update_t esp_services_poll(app_state_t *app) {
         }
         last_battery_sample_minute = minute;
     }
-    if (app->power_saving_enabled && !provisioning_mode &&
-        app->page != APP_PAGE_WIFI_SETUP &&
+    if (app->ota_code && !esp_upgrade_available()) {
+        app->ota_code = app->update_check_requested = 0;
+        body_changed = 1;
+    }
+    if (app->power_saving_enabled && !provisioning_mode && !app->ota_code &&
+        !esp_web_admin_busy() && app->page != APP_PAGE_WIFI_SETUP &&
         wifi_session_deadline_us >= 0 &&
         esp_timer_get_time() >= wifi_session_deadline_us &&
         !weather_wait.deadline_us && !esp_weather_is_busy()) {
@@ -330,5 +348,5 @@ esp_status_update_t esp_services_poll(app_state_t *app) {
 }
 
 int esp_services_can_sleep(void) {
-    return !esp_time_sync_is_running() && !weather_wait.deadline_us && !esp_weather_is_busy();
+    return !esp_web_admin_busy() && !esp_time_sync_is_running() && !weather_wait.deadline_us && !esp_weather_is_busy();
 }

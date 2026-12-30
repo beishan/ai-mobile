@@ -13,6 +13,7 @@ typedef struct {
 
 typedef void (*reader_library_progress_callback_t)(int book_index, int percent, void *context);
 
+const char *reader_library_text_path(int book);
 int reader_library_book_count(void);
 int reader_library_shelf_count(void);
 uint32_t reader_library_legacy_id(int book);
@@ -36,7 +37,7 @@ int reader_library_configure_layout(int font_size, int font_family, int content_
                                     int indent_enabled, int bold_enabled);
 int reader_library_configure_layout_for_book(int font_size, int font_family, int content_width,
                                              int content_height, int line_height,
-                                             int indent_enabled, int bold_enabled,
+                                             int indent_enabled, int bold_enabled, int paragraph_gap,
                                              int book_index);
 int reader_library_ensure_book_layout(int book_index);
 int reader_library_book_layout_complete(int book_index);
