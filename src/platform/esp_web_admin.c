@@ -1,3 +1,4 @@
+#include "platform/file_commit.h"
 #include "platform/esp_web_admin.h"
 
 #include <ctype.h>
@@ -159,6 +160,7 @@ int esp_web_admin_take_books_changed(void) {
 }
 
 static void invalidate_book_cache(void) {
+    (void)file_commit_recover(BOOK_CACHE);
     unlink(BOOK_CACHE);
     unlink(BOOK_CACHE_TEMP);
     unlink(BOOK_CACHE_BACKUP);
@@ -346,7 +348,7 @@ static esp_err_t file_upload_handler(httpd_req_t *req) {
     char path[512];
     char *buffer;
     const char *directory;
-    FILE *file;
+    file_commit_t tx;
     int remaining = req->content_len;
     size_t max_size;
     unsigned char name_size_bytes[2];
@@ -381,8 +383,7 @@ static esp_err_t file_upload_handler(httpd_req_t *req) {
     storage_io_lock(STORAGE_IO_FOREGROUND);
     mkdir(directory, 0775);
     snprintf(path, sizeof(path), "%s/%s", directory, name);
-    file = fopen(path, "wb");
-    if (file == NULL) {
+    if (file_commit_begin(&tx, path) != 0) {
         storage_io_unlock();
         free(buffer);
         return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "open failed");
@@ -392,17 +393,19 @@ static esp_err_t file_upload_handler(httpd_req_t *req) {
                          ? HTTP_UPLOAD_BUFFER_SIZE
                          : remaining;
         if (receive_exact(req, buffer, wanted) != 0 ||
-            fwrite(buffer, 1, (size_t)wanted, file) != (size_t)wanted) {
-            fclose(file);
-            unlink(path);
+            fwrite(buffer, 1, (size_t)wanted, tx.file) != (size_t)wanted) {
+            file_commit_abort(&tx);
             storage_io_unlock();
             free(buffer);
             return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "write failed");
         }
         remaining -= wanted;
     }
-    fclose(file);
     free(buffer);
+    if (file_commit_finish(&tx) != 0) {
+        storage_io_unlock();
+        return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "commit failed");
+    }
     if (strcmp(type, "books") == 0) {
         invalidate_book_cache();
         mark_books_changed();

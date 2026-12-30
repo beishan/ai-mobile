@@ -29,7 +29,25 @@ typedef enum {
     APP_BUTTON_POWER_LONG
 } app_button_t;
 
+#include <stdint.h>
+
+/* Legacy progress slots and number of covers per shelf screen. */
 #define APP_BOOK_COUNT 9
+#define APP_BOOKMARK_LIMIT 8
+
+typedef struct {
+    int page;
+    uint32_t offset; /* Byte position + 1. Zero denotes a legacy page number. */
+} reading_mark_t;
+
+typedef struct {
+    uint32_t id;
+    int page;
+    uint32_t offset;
+    int chapter;
+    int mark_count;
+    reading_mark_t marks[APP_BOOKMARK_LIMIT];
+} reading_record_t;
 #define APP_ENGLISH_WORD_COUNT 3
 #define APP_WIFI_SCAN_MAX 10
 #define APP_WIFI_SAVED_MAX 5
@@ -54,9 +72,13 @@ typedef struct {
     int book_pages[APP_BOOK_COUNT];
     int book_current_pages[APP_BOOK_COUNT];
     int book_bookmark_pages[APP_BOOK_COUNT];
-    int book_repagination_old_pages[APP_BOOK_COUNT];
-    int book_repagination_old_totals[APP_BOOK_COUNT];
-    int book_repagination_preview_pages[APP_BOOK_COUNT];
+    reading_record_t reading;
+    int reader_resume_pending;
+    int reader_open_error;
+    int reader_pagination_failed;
+    int bookmark_list_open;
+    int bookmark_selection;
+    int bookmark_full;
     int reader_page;
     int reader_background_pagination_active;
     int reader_background_pagination_progress;

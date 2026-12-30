@@ -5,10 +5,11 @@ SDL_LIBS := $(shell sdl2-config --libs)
 
 HINK_BIN := out/test_hink
 TEST_BIN := tests/test_runner
+READER_TEST_BIN := out/test_reading
 UI_SRCS := src/ui/pages.c src/ui/page_simple.c src/ui/page_layout.c src/ui/icons.c \
            src/ui/page_common.c src/ui/page_home.c src/ui/page_library.c src/ui/page_reader.c \
            src/ui/page_weather.c src/ui/page_calendar.c src/ui/page_settings.c src/ui/page_wifi.c
-COMMON_SRCS := src/gfx/gfx.c src/platform/epd_frame.c src/platform/input_debounce.c src/platform/storage_io.c \
+COMMON_SRCS := src/platform/file_commit.c src/app/reading_position.c src/gfx/gfx.c src/platform/epd_frame.c src/platform/input_debounce.c src/platform/storage_io.c \
                src/platform/esp_time_sync_host.c src/app/app_state.c src/app/app_page_names.c \
                src/app/app_persistence.c src/app/file_browser.c src/app/reader_library.c \
                src/app/reader_library_path.c src/app/epub_reader.c src/font/font.c \
@@ -25,8 +26,13 @@ EXT_FONT_TEST_SRCS := tests/test_external_font.c src/gfx/gfx.c src/platform/stor
 
 .PHONY: test clean test-external-font test-panels
 
-test: test-panels $(TEST_BIN)
+test: test-panels $(TEST_BIN) $(READER_TEST_BIN)
 	./$(TEST_BIN)
+	./$(READER_TEST_BIN)
+
+$(READER_TEST_BIN): tests/test_reading.c $(COMMON_SRCS) $(COMMON_HEADERS)
+	mkdir -p out
+	$(CC) $(CFLAGS) -DREADER_TEST_CACHE tests/test_reading.c $(COMMON_SRCS) -lz -o $@
 
 PANEL_TEST_SRCS := tests/test_panel_config.c src/platform/epd_frame.c src/gfx/gfx.c
 HINK_FLAGS := -DEPD_PANEL_MODEL=EPD_PANEL_HINK_E037A03_A1
@@ -65,5 +71,5 @@ $(EXT_FONT_TEST_BIN): $(EXT_FONT_TEST_SRCS)
 	$(CC) $(CFLAGS) $(EXT_FONT_TEST_SRCS) -o $(EXT_FONT_TEST_BIN)
 
 clean:
-	rm -f $(TEST_BIN) reader_sim reader_sim_sdl $(EXT_FONT_TEST_BIN)
+	rm -f $(TEST_BIN) $(READER_TEST_BIN) reader_sim reader_sim_sdl $(EXT_FONT_TEST_BIN)
 	rm -rf out

@@ -5,6 +5,8 @@ idf_component_register(
         "platform/esp_device_services.c"
         "platform/esp_reader_tasks.c"
         "gfx/gfx.c"
+        "platform/file_commit.c"
+        "app/reading_position.c"
         "app/app_state.c"
         "app/app_page_names.c"
         "app/app_persistence.c"

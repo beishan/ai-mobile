@@ -6,11 +6,12 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define APP_PERSISTENCE_VERSION 3
-#define APP_PERSISTENCE_TEXT_MAX 768
+#define APP_PERSISTENCE_VERSION 4
+#define APP_PERSISTENCE_TEXT_MAX 1280
 
 typedef struct {
     int version;
+    reading_record_t reading;
     int current_book;
     int recent_book;
     uint32_t book_ids[APP_BOOK_COUNT];

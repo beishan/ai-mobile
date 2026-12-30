@@ -1,3 +1,5 @@
+#include "app/reading_position.h"
+#include "platform/file_commit.h"
 #include "app/app_persistence.h"
 #include "app/reader_library.h"
 #include "font/font.h"
@@ -79,6 +81,8 @@ void app_persistence_capture(const app_state_t *app, app_persisted_state_t *snap
 
     snapshot->version = APP_PERSISTENCE_VERSION;
     app_persistence_capture_settings(app, snapshot);
+    snapshot->reading = app->reading.id == reader_library_book_id(app->current_book)
+        ? app->reading : (reading_record_t){0};
     snapshot->current_book = app->current_book;
     snapshot->recent_book = app->recent_book;
     for (int i = 0; i < APP_BOOK_COUNT; i++) {
@@ -142,6 +146,8 @@ int app_persistence_apply_progress(app_state_t *app, const app_persisted_state_t
     if (app == NULL || snapshot == NULL || snapshot->version != APP_PERSISTENCE_VERSION) {
         return -1;
     }
+    app->reading = (reading_record_t){0};
+    app->reader_resume_pending = 0;
     app_sync_reader_library(app);
     for (int i = 0; i < APP_BOOK_COUNT; i++) {
         int saved = -1;
@@ -153,6 +159,14 @@ int app_persistence_apply_progress(app_state_t *app, const app_persisted_state_t
             }
         }
         if (saved < 0 && snapshot->book_ids[0] == 0) saved = i;
+        if (saved >= 0 && current_id && snapshot->book_ids[saved] &&
+            !reader_library_book_layout_complete(i)) {
+            int page = snapshot->book_current_pages[saved];
+            int mark = snapshot->book_bookmark_pages[saved];
+            app->book_current_pages[i] = page < 0 ? 0 : page;
+            app->book_bookmark_pages[i] = mark < 0 ? -1 : mark;
+            continue;
+        }
         app->book_current_pages[i] = saved >= 0
             ? clamp_page_index(snapshot->book_current_pages[saved], app->book_pages[i]) : 0;
         app->book_bookmark_pages[i] = saved >= 0
@@ -174,7 +188,29 @@ int app_persistence_apply_progress(app_state_t *app, const app_persisted_state_t
                 (wanted == 0 && i == snapshot->recent_book)) app->recent_book = i;
         }
     }
-    app->reader_page = app->book_current_pages[app->current_book];
+    /* An inserted book can push a legacy slot onto a later shelf screen. */
+    for (int i = APP_BOOK_COUNT; i < reader_library_book_count(); i++) {
+        uint32_t id = reader_library_book_id(i);
+        if (!id || id == snapshot->reading.id) continue;
+        for (int j = 0; j < APP_BOOK_COUNT; j++) {
+            if (id == snapshot->book_ids[j]) {
+                reading_import_legacy(id, snapshot->book_current_pages[j],
+                                      snapshot->book_bookmark_pages[j]);
+                break;
+            }
+        }
+    }
+    app->reader_page = app->current_book < APP_BOOK_COUNT
+        ? app->book_current_pages[app->current_book] : 0;
+    if (snapshot->reading.id) {
+        for (int i = 0; i < reader_library_book_count(); i++) {
+            if (reader_library_book_id(i) != snapshot->reading.id) continue;
+            app->current_book = app->recent_book = i;
+            app->reading = snapshot->reading;
+            reading_resume(app);
+            break;
+        }
+    }
     app->bookshelf_selection = app->current_book;
     return 0;
 }
@@ -259,8 +295,9 @@ int app_persistence_encode(const app_persisted_state_t *snapshot, char *buffer, 
             buffer[0] = '\0';
             return -1;
         }
+        written += extra;
     }
-    return 0;
+    return reading_encode(&snapshot->reading, buffer + written, buffer_size - (size_t)written);
 }
 
 int app_persistence_decode(const char *buffer, app_persisted_state_t *snapshot) {
@@ -448,7 +485,12 @@ parsed_ok:
         parsed.bluetooth_enabled = 0;
         parsed.dictionary_enabled = 1;
         parsed.version = APP_PERSISTENCE_VERSION;
-    } else if (parsed.version != APP_PERSISTENCE_VERSION) {
+    } else if (parsed.version == 3) {
+        parsed.version = APP_PERSISTENCE_VERSION;
+    } else if (parsed.version == APP_PERSISTENCE_VERSION) {
+        if (reading_decode(&parsed.reading, buffer + consumed)) return -1;
+        consumed = (int)strlen(buffer);
+    } else {
         return -1;
     }
     while (buffer[consumed] != '\0') {
@@ -464,31 +506,15 @@ parsed_ok:
 
 int app_persistence_save_file(const char *path, const app_persisted_state_t *snapshot) {
     char encoded[APP_PERSISTENCE_TEXT_MAX];
-    FILE *file;
-    size_t length;
-    if (path == NULL || snapshot == NULL) {
+    file_commit_t tx;
+    if (!path || app_persistence_encode(snapshot, encoded, sizeof(encoded)) != 0 ||
+        ensure_parent_dir(path) != 0 || file_commit_begin(&tx, path) != 0) return -1;
+    size_t length = strlen(encoded);
+    if (fwrite(encoded, 1, length, tx.file) != length) {
+        file_commit_abort(&tx);
         return -1;
     }
-    if (app_persistence_encode(snapshot, encoded, sizeof(encoded)) != 0) {
-        return -1;
-    }
-    if (ensure_parent_dir(path) != 0) {
-        return -1;
-    }
-
-    file = fopen(path, "wb");
-    if (file == NULL) {
-        return -1;
-    }
-    length = strlen(encoded);
-    if (fwrite(encoded, 1, length, file) != length) {
-        fclose(file);
-        return -1;
-    }
-    if (fclose(file) != 0) {
-        return -1;
-    }
-    return 0;
+    return file_commit_finish(&tx);
 }
 
 int app_persistence_load_file(const char *path, app_persisted_state_t *snapshot) {
@@ -499,6 +525,7 @@ int app_persistence_load_file(const char *path, app_persisted_state_t *snapshot)
         return -1;
     }
 
+    (void)file_commit_recover(path);
     file = fopen(path, "rb");
     if (file == NULL) {
         return -1;

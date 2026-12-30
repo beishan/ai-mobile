@@ -1,3 +1,4 @@
+#include "app/reading_position.h"
 #include "ui/page_internal.h"
 #include "app/reader_metrics.h"
 #include "platform/epd_frame.h"
@@ -285,9 +286,16 @@ void ui_page_reader(gfx_framebuffer_t *fb, const app_state_t *app, const font_t 
     reader_metrics_t metrics = reader_metrics(app);
     char chapter_progress[64];
     char percent_text[8];
-    int total_pages = app->book_pages[app->current_book];
+    int total_pages = reader_library_page_count(app->current_book);
     int current_page = app->reader_page + 1;
-    int percent = total_pages > 0 ? current_page * 100 / total_pages : 0;
+    int percent = total_pages > 0 ? (int)((int64_t)current_page * 100 / total_pages) : 0;
+    if (app->reader_resume_pending) {
+        ui_draw_status_bar(fb, app, font);
+        font_draw_text_aligned_builtin(20, fb, 20, 385, 440,
+                                       app->reader_pagination_failed ? "分页失败，请重新打开" : "正在恢复阅读进度",
+                                       FONT_ALIGN_CENTER, GFX_BLACK);
+        return;
+    }
     const char *body_text = reader_formatted_text(
         reader_library_page_text(app->current_book, app->reader_page),
         app->reader_indent_enabled);
@@ -306,9 +314,12 @@ void ui_page_reader(gfx_framebuffer_t *fb, const app_state_t *app, const font_t 
     font_draw_text_builtin(14, fb, 28, 782, percent_text, GFX_BLACK);
     font_draw_text_builtin(14, fb, 50, 782, "%", GFX_BLACK);
 
-    snprintf(chapter_progress, sizeof(chapter_progress), "本章 %d / %d  |  全书还剩 %d 页",
+    snprintf(chapter_progress, sizeof(chapter_progress), "全书 %d / %d  |  全书还剩 %d 页",
              current_page, total_pages, total_pages > current_page ? total_pages - current_page : 0);
-    if (app->reader_page_turn_pending) {
+    if (app->reader_pagination_failed) {
+        font_draw_text_aligned_builtin(14, fb, 180, 782, 275, "分页失败，请重新打开",
+                                       FONT_ALIGN_RIGHT, GFX_BLACK);
+    } else if (app->reader_page_turn_pending) {
         snprintf(chapter_progress, sizeof(chapter_progress),
                  "下一页分页中  |  当前可读 %d 页", total_pages);
         font_draw_text_aligned_builtin(14, fb, 180, 782, 275,
@@ -320,28 +331,48 @@ void ui_page_reader(gfx_framebuffer_t *fb, const app_state_t *app, const font_t 
                                        chapter_progress, FONT_ALIGN_RIGHT, GFX_BLACK);
     } else if (reader_library_is_truncated(app->current_book) && app->reader_page == total_pages - 1) {
         font_draw_text_aligned_builtin(12, fb, 170, 782, 285,
-                                       "文件过长，仅显示前 2048 页", FONT_ALIGN_RIGHT, GFX_BLACK);
+                                       "分页未完成", FONT_ALIGN_RIGHT, GFX_BLACK);
     } else {
         font_draw_text_aligned_builtin(14, fb, 250, 782, 205,
                                        chapter_progress, FONT_ALIGN_RIGHT, GFX_BLACK);
     }
 
-    if (app->reader_menu_open) {
+    if (app->bookmark_list_open) {
+        gfx_fill_rect(fb, 56, 178, 368, 444, GFX_WHITE);
+        gfx_draw_rounded_rect_thick(fb, 56, 178, 368, 444, 10, 2, GFX_BLACK);
+        font_draw_text_aligned_builtin(20, fb, 64, 198, 352, "我的书签", FONT_ALIGN_CENTER, GFX_BLACK);
+        if (!app->reading.mark_count)
+            font_draw_text_aligned_builtin(18, fb, 64, 375, 352, "暂无书签", FONT_ALIGN_CENTER, GFX_BLACK);
+        for (int i = 0; i < app->reading.mark_count; i++) {
+            char label[48];
+            int page = reading_mark_page(app, i);
+            int y = 242 + i * 40;
+            if (page < 0) snprintf(label, sizeof(label), "%d   分页中", i + 1);
+            else snprintf(label, sizeof(label), "%d   第 %d 页", i + 1, page + 1);
+            int selected = app->bookmark_selection == i;
+            if (selected) gfx_fill_rect(fb, 72, y - 5, 336, 32, GFX_BLACK);
+            font_draw_text_aligned_builtin(18, fb, 72, y, 336, label, FONT_ALIGN_CENTER,
+                                           selected ? GFX_WHITE : GFX_BLACK);
+        }
+        font_draw_text_aligned_builtin(14, fb, 64, 580, 352, "确认跳转   电源键移去书签   返回关闭",
+                                       FONT_ALIGN_CENTER, GFX_BLACK);
+    } else if (app->reader_menu_open) {
         const font_face_t *menu = font_get_face(FONT_SIZE_18);
-        int has_bookmark = app->book_bookmark_pages[app->current_book] == app->reader_page;
+        int has_bookmark = reading_current_mark(app) >= 0;
         const char *items[] = {
             "查看目录",
-            has_bookmark ? "已加书签" : "添加书签",
-            "阅读设置"
+            has_bookmark ? "移去书签" : (app->bookmark_full ? "书签已满" : "添加书签"),
+            "阅读设置",
+            "我的书签"
         };
         /* Centered menu overlay */
         int menu_w = 320;
-        int menu_h = 3 * 40 + 24;
+        int menu_h = 4 * 40 + 24;
         int menu_x = (GFX_WIDTH - menu_w) / 2;
         int menu_y = (GFX_HEIGHT - menu_h) / 2;
         gfx_fill_rect(fb, menu_x, menu_y, menu_w, menu_h, GFX_WHITE);
         gfx_draw_rounded_rect_thick(fb, menu_x, menu_y, menu_w, menu_h, 10, 2, GFX_BLACK);
-        for (int i = 0; i < 3; i++) {
+        for (int i = 0; i < 4; i++) {
             int y = menu_y + 20 + i * 40;
             gfx_color_t color = GFX_BLACK;
             if (app->reader_menu_selection == i) {

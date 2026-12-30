@@ -1,3 +1,4 @@
+#include "app/reading_position.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -61,6 +62,7 @@ int main(void) {
     char line[32];
 
     (void)reader_library_load_external_books();
+    reading_history_init("out");
     app_init(&app);
     (void)app_persistence_load_app_file(APP_STATE_PATH, &app);
     app_sync_reader_library(&app);
@@ -95,6 +97,7 @@ int main(void) {
         }
 
         app_handle_button(&app, button);
+        reading_complete_simulator_work(&app);
         (void)app_persistence_save_app_file(APP_STATE_PATH, &app);
         if (render_and_commit(&fb, &display, &app, &font) != 0) {
             font_manager_free_all();

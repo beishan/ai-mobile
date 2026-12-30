@@ -1,3 +1,4 @@
+#include "platform/file_commit.h"
 #include "app/power_policy.h"
 #include "platform/esp_state_store.h"
 #include "platform/esp_device_services.h"
@@ -64,7 +65,7 @@ void app_main(void) {
     unsigned int turn_count = 0;
     int64_t turn_total_us = 0;
     int64_t turn_max_us = 0;
-    app_state_t app;
+    static app_state_t app;
     gfx_framebuffer_t *fb;
     esp_display_t display;
     esp_input_t input;
@@ -90,6 +91,8 @@ void app_main(void) {
     storage_io_init();
     sd_mounted = esp_sd_init(&sd) == 0;
     if (sd_mounted) {
+        file_commit_recover_directory(ESP_SD_BOOK_DIRECTORY);
+        file_commit_recover_directory(ESP_SD_FONT_DIRECTORY);
         int font_count = font_manager_load_dir(ESP_SD_FONT_DIRECTORY);
         ESP_LOGI(TAG, "cataloged %d external font file(s) from %s",
                  font_count > 0 ? font_count : 0, ESP_SD_FONT_DIRECTORY);
@@ -163,6 +166,9 @@ void app_main(void) {
             (library_snapshot.phase == ESP_ASYNC_IDLE ||
              library_snapshot.phase == ESP_ASYNC_READY ||
              library_snapshot.phase == ESP_ASYNC_FAILED) &&
+            pagination_snapshot.phase == ESP_ASYNC_IDLE &&
+            (app.page == APP_PAGE_HOME || app.page == APP_PAGE_BOOKSHELF ||
+             app.page == APP_PAGE_WIFI_SETUP || app.page == APP_PAGE_SETTINGS) &&
             esp_web_admin_take_books_changed()) {
             ESP_LOGI(TAG, "web book change detected; refreshing bookshelf");
             esp_store_begin_reindex(&app);
@@ -231,9 +237,15 @@ void app_main(void) {
                 }
             } else if (commit_result < 0) {
                 ESP_LOGW(TAG, "background pagination result was discarded");
+                if (pagination_snapshot.result < 0 && app.page == APP_PAGE_READER &&
+                    app.current_book == pagination_snapshot.book_index) {
+                    app.reader_pagination_failed = 1;
+                    ui_render_page(fb, &app, &font);
+                    esp_display_present_partial(&display, fb, 0, 32, GFX_WIDTH, GFX_HEIGHT - 32);
+                }
             }
         }
-        if (app.page == APP_PAGE_READER) {
+        if (!app.reader_library_loading && !app.reader_pagination_failed && app.page == APP_PAGE_READER) {
             esp_reader_paginate(app.current_book);
             pagination_snapshot = esp_async_pagination_snapshot();
         }
@@ -258,7 +270,8 @@ void app_main(void) {
             app.reader_background_pagination_active = 0;
         }
         if (esp_input_poll_button_batch(&input, &button, &button_repeat_count)) {
-            app_state_t previous_app = app;
+            static app_state_t previous_app;
+            previous_app = app;
             app_page_t previous_page = previous_app.page;
             int button_state_changed;
             int persistence_changed;
@@ -386,7 +399,7 @@ void app_main(void) {
                     }
                 }
             }
-            if (app.page == APP_PAGE_READER) {
+            if (!app.reader_pagination_failed && app.page == APP_PAGE_READER) {
                 esp_reader_paginate(app.current_book);
                 esp_reader_prefetch(app.current_book, app.reader_page);
             }

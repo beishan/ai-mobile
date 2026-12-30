@@ -1,3 +1,4 @@
+#include "app/reading_position.h"
 #include "platform/esp_state_store.h"
 #include "app/app_persistence.h"
 #include "app/runtime_policy.h"
@@ -17,10 +18,9 @@ static const char *TAG = "state_store";
 #define APP_NVS_KEY "app_state"
 #define ESP_SD_CONFIG_DIRECTORY ESP_SD_MOUNT_POINT "/.ai_mobile"
 #define ESP_SD_APP_CONFIG_PATH ESP_SD_CONFIG_DIRECTORY "/app_state.cfg"
-#define ESP_SD_APP_CONFIG_TEMP ESP_SD_CONFIG_DIRECTORY "/app_state.tmp"
 #define ESP_SD_APP_CONFIG_BACKUP ESP_SD_CONFIG_DIRECTORY "/app_state.bak"
 #define APP_SAVE_DEBOUNCE_MS 1000
-#define APP_SAVE_TASK_STACK_SIZE 6144
+#define APP_SAVE_TASK_STACK_SIZE 8192
 #define APP_SD_BACKUP_SAVE_INTERVAL 10
 
 static app_save_queue_t save_queue;
@@ -35,23 +35,8 @@ static StaticSemaphore_t deferred_save_mutex_storage;
 static SemaphoreHandle_t deferred_save_mutex;
 
 static int backup_app_configuration_sd(const app_persisted_state_t *snapshot) {
-    int result = -1;
     storage_io_lock(STORAGE_IO_BACKGROUND);
-    if (app_persistence_save_file(ESP_SD_APP_CONFIG_TEMP, snapshot) == 0) {
-        remove(ESP_SD_APP_CONFIG_BACKUP);
-        rename(ESP_SD_APP_CONFIG_PATH, ESP_SD_APP_CONFIG_BACKUP);
-        if (rename(ESP_SD_APP_CONFIG_TEMP, ESP_SD_APP_CONFIG_PATH) != 0) {
-            rename(ESP_SD_APP_CONFIG_BACKUP, ESP_SD_APP_CONFIG_PATH);
-            ESP_LOGW(TAG, "failed to commit app configuration backup to SD");
-            goto done;
-        } else {
-            remove(ESP_SD_APP_CONFIG_BACKUP);
-        }
-        result = 0;
-        goto done;
-    }
-    ESP_LOGW(TAG, "failed to write app configuration backup to SD");
-done:
+    int result = app_persistence_save_file(ESP_SD_APP_CONFIG_PATH, snapshot);
     storage_io_unlock();
     return result;
 }
@@ -169,9 +154,12 @@ int esp_store_save_now(const app_state_t *app) {
 }
 
 void esp_store_restore(app_state_t *app, int sd_mounted) {
+    reading_history_init(sd_mounted ? ESP_SD_CONFIG_DIRECTORY : NULL);
     if (app_persistence_load_nvs(APP_NVS_NAMESPACE, APP_NVS_KEY,
                                  &library_snapshot_before_index) == 0 ||
         (sd_mounted && app_persistence_load_file(ESP_SD_APP_CONFIG_PATH,
+                                                 &library_snapshot_before_index) == 0) ||
+        (sd_mounted && app_persistence_load_file(ESP_SD_APP_CONFIG_BACKUP,
                                                  &library_snapshot_before_index) == 0)) {
         app_persistence_apply(app, &library_snapshot_before_index);
     } else {

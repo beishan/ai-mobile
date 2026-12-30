@@ -194,15 +194,19 @@ void ui_page_bookshelf(gfx_framebuffer_t *fb, const app_state_t *app, const font
     const int start_y = 58;
     const int step_x = 156;
     const int step_y = 222;
-    const int display_count = reader_library_book_count();
+    const int display_count = app->reader_library_loading ? 0 : reader_library_book_count();
+    int first = app->bookshelf_selection / APP_BOOK_COUNT * APP_BOOK_COUNT;
+    if (first < 0 || first >= display_count) first = 0;
+    int end = first + APP_BOOK_COUNT;
+    if (end > display_count) end = display_count;
     (void)font;
 
     ui_draw_status_bar(fb, app, font);
 
     if (app->bookshelf_layout == 0) {
-    for (int i = 0; i < display_count; i++) {
+    for (int i = first; i < end; i++) {
         int col = i % 3;
-        int row = i / 3;
+        int row = (i - first) / 3;
         int cover_x = start_x + col * step_x;
         int cover_y = start_y + row * step_y;
         int cover_h = row == 2 ? 158 : 170;
@@ -227,19 +231,22 @@ void ui_page_bookshelf(gfx_framebuffer_t *fb, const app_state_t *app, const font
     }
     } else {
         const int row_h = 76;
-        for (int i = 0; i < display_count; i++) {
+        for (int i = first; i < end; i++) {
             const reader_book_t *book = reader_library_book(i);
-            int y = 58 + i * row_h;
-            int total = app->book_pages[i];
-            int current = app->book_current_pages[i];
-            int percent = total > 0 ? current * 100 / total : 0;
+            int y = 58 + (i - first) * row_h;
+            int total = reader_library_page_count(i);
+            int current = i < APP_BOOK_COUNT ? app->book_current_pages[i] : app->reading.page;
+            int percent = total > 0 ? (int)((int64_t)current * 100 / total) : 0;
             char title[52];
             char detail[64];
             char progress[16];
             if (book == NULL) continue;
             ui_copy_short_text(title, sizeof(title), book->title, 34);
             snprintf(detail, sizeof(detail), "%s  ·  %s", book->author, book->size_label);
-            snprintf(progress, sizeof(progress), "%d%%", percent);
+            if (total <= 0 || !reader_library_book_layout_complete(i) ||
+                (i >= APP_BOOK_COUNT && app->current_book != i))
+                snprintf(progress, sizeof(progress), "--");
+            else snprintf(progress, sizeof(progress), "%d%%", percent);
             if (app->bookshelf_selection == i) {
                 gfx_draw_rounded_rect_thick(fb, 18, y + 2, 444, row_h - 4, 7, 2, GFX_BLACK);
             }
@@ -250,10 +257,12 @@ void ui_page_bookshelf(gfx_framebuffer_t *fb, const app_state_t *app, const font
             font_draw_text_builtin(13, fb, 88, y + 43, detail, GFX_BLACK);
             font_draw_text_aligned_builtin(14, fb, 394, y + 28, 54,
                                            progress, FONT_ALIGN_RIGHT, GFX_BLACK);
-            if (i + 1 < display_count) gfx_fill_rect(fb, 86, y + row_h - 1, 362, 1, GFX_BLACK);
+            if (i + 1 < end) gfx_fill_rect(fb, 86, y + row_h - 1, 362, 1, GFX_BLACK);
         }
     }
 
+    if (app->reader_open_error)
+        font_draw_text_builtin(14, fb, 20, 38, "打开失败，请查看存储卡", GFX_BLACK);
     if (display_count == 0) {
         if (app->reader_library_loading) {
             font_draw_text_aligned_builtin(20, fb, 24, 360, 432,
@@ -283,8 +292,11 @@ void ui_page_bookshelf(gfx_framebuffer_t *fb, const app_state_t *app, const font
     }
     gfx_fill_rect(fb, 0, 768, GFX_WIDTH, 1, GFX_BLACK);
     {
-        char count_text[32];
-        snprintf(count_text, sizeof(count_text), "SD 书籍：%d 本", display_count);
+        char count_text[64];
+        if (display_count > APP_BOOK_COUNT)
+            snprintf(count_text, sizeof(count_text), "%d 本  |  %d / %d 页", display_count,
+                     first / APP_BOOK_COUNT + 1, (display_count - 1) / APP_BOOK_COUNT + 1);
+        else snprintf(count_text, sizeof(count_text), "SD 书籍：%d 本", display_count);
         font_draw_text_builtin(14, fb, 18, 779, count_text, GFX_BLACK);
     }
     font_draw_text_aligned_builtin(14, fb, 286, 779, 166, "显示 SD TXT / EPUB", FONT_ALIGN_RIGHT, GFX_BLACK);
