@@ -1,3 +1,6 @@
+#include "app/reader_library_path.h"
+#include "app/epub_reader.h"
+#include "app/notes.h"
 #include "app/reading_position.h"
 #include "ui/page_internal.h"
 #include "app/reader_metrics.h"
@@ -7,12 +10,16 @@
 #include <stdio.h>
 #include <string.h>
 
-static const char *reader_formatted_text(const char *source, int indent_enabled, int gap) {
+static unsigned char marks[4096/8],formatted_marks[8192/8];
+static const char *reader_formatted_text(const char *source, int indent_enabled, int gap, int epub) {
     static char formatted[8192];
+    const char *original=source;
+    memset(formatted_marks,0,sizeof(formatted_marks));
     size_t out = 0;
     int paragraph_start = indent_enabled;
     if (source == NULL) return "";
     while (*source != '\0' && out + 8 < sizeof(formatted)) {
+        if (epub && epub_heading_depth((unsigned char)*source)) { source++; continue; }
         if (paragraph_start && *source != '\n' && *source != '\r') {
             const char indent[] = "　　";
             memcpy(formatted + out, indent, sizeof(indent) - 1);
@@ -23,6 +30,9 @@ static const char *reader_formatted_text(const char *source, int indent_enabled,
             source++;
             continue;
         }
+        size_t pos=(size_t)(source-original);
+        if (pos<sizeof(marks)*8 && (marks[pos/8]&(1u<<(pos%8))))
+            formatted_marks[out/8]|=1u<<(out%8);
         formatted[out++] = *source;
         if (*source == '\n') {
             if (gap) formatted[out++] = '\n';
@@ -301,10 +311,14 @@ void ui_page_reader(gfx_framebuffer_t *fb, const app_state_t *app, const font_t 
                                        FONT_ALIGN_CENTER, GFX_BLACK);
         return;
     }
+    notes_marks(reader_library_book_id(app->current_book),reader_library_anchor(app->current_book,app->reader_page),
+                marks,sizeof(marks)*8);
     const char *body_text = reader_formatted_text(
-        reader_library_page_text(app->current_book, app->reader_page),
-        app->reader_indent_enabled, app->paragraph_gap);
+        reader_library_raw_page(app->current_book, app->reader_page),
+        app->reader_indent_enabled, app->paragraph_gap,
+        reader_path_has_epub_extension(reader_library_book_path(app->current_book)));
     (void)font;
+    font_marks(body_text,formatted_marks);
     font_highlight(app->search_jump ? app->search.keyword : NULL);
     for (int offset = 0; offset <= (app->reader_bold_enabled != 0); ++offset) {
         font_draw_text_box_spaced_family(metrics.size, app->reader_font_index, fb,
@@ -312,6 +326,7 @@ void ui_page_reader(gfx_framebuffer_t *fb, const app_state_t *app, const font_t 
                                          metrics.width, metrics.height, body_text,
                                          metrics.line_height, GFX_BLACK);
     }
+    font_marks(NULL,NULL);
     font_highlight(NULL);
     epd_expand_reader_rows(fb, metrics.top, metrics.height);
     if (!app->hide_header) ui_draw_status_bar(fb, app, font);

@@ -9,6 +9,13 @@
 select.field{font-family:"Songti SC","STSong","Noto Serif SC",serif;color:var(--ink);appearance:auto}select.field option,select.field optgroup{font-family:sans-serif;background:var(--paper);color:var(--ink)}
 body.locked nav,body.locked main,body:not(.locked) #login{display:none}
 #login{max-width:420px;margin:40px auto;padding:24px}
+.commands{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:12px 0}
+.commands .btn{width:auto;margin:0}.commands input:not([type=checkbox]){min-width:120px;flex:1}
+#booksFiles .file{flex-wrap:wrap}.file .commands{margin:0}.file small{overflow-wrap:anywhere}
+#pending p,#queue p,blockquote{overflow-wrap:anywhere;white-space:pre-wrap}
+#notes article{padding:10px 0 18px;border-bottom:1px solid #aaa5}
+#notes textarea{min-height:78px}progress{width:100%;accent-color:#346850}
+.danger{background:#87362c!important}button[hidden]{display:none!important}
 </style>
 </head>
 <body class="locked">
@@ -24,18 +31,44 @@ body.locked nav,body.locked main,body:not(.locked) #login{display:none}
 <section class="panel" id="books"><div class="section-head"><h2>书籍管理</h2><span class="num">03</span></div><div class="card"><div class="drop">点击选择 TXT / EPUB，或拖放到这里<input type="file" multiple accept=".txt,.epub,text/plain,application/epub+zip" onchange="uploadFile('books',this)"></div><div class="progress" id="booksProgress"><i></i></div><div style="display:flex;gap:8px;flex-wrap:wrap;margin:16px 0">
 <button class="btn small" onclick="loadFiles('books')">刷新进度</button>
 <button class="btn small" onclick="deleteSelected()">删除选中书籍</button></div>
-<input class="field" placeholder="按书名筛选" id="filterBooks">
+<div class="commands"><button class="btn small" id="moveMany">移动选中</button>
+<button class="btn small" id="newFolder">新建分类目录</button>
+<button class="btn small" id="rmFolder">删除空目录</button></div>
+<details open><summary>传输与索引任务</summary>
+<div id="queue"></div><div id="pending"></div>
+<progress id="spaceBar" value="0" max="100"></progress><p id="spaceInfo"></p>
+<p id="indexInfo"></p><div class="commands"><button class="btn small" id="refreshTasks">刷新任务</button>
+<button class="btn small" id="stopIndex">取消索引重建</button></div></details>
+<input class="field" placeholder="搜索书名、作者或分类路径" id="filterBooks">
 <div class="files" id="booksFiles"><div class="empty">读取中…</div></div></div></section>
 <section class="panel" id="fonts"><div class="section-head"><h2>字体管理</h2><span class="num">04</span></div><div class="notice">字体文件必须为阅读器支持的 <code>.bin</code> 点阵格式。上传或删除后建议重启设备。</div><div class="card"><div class="drop">点击选择 BIN 字体，或拖放到这里<input type="file" accept=".bin,application/octet-stream" onchange="uploadFile('fonts',this)"></div><div class="progress" id="fontsProgress"><i></i></div><div class="files" id="fontsFiles"><div class="empty">读取中…</div></div></div></section>
 <section class="panel" id="device">
 <div class="section-head"><h2>阅读器</h2><span class="num">05</span></div>
 <div class="card"><h3>设备诊断与存储</h3><button class="btn small" id="refreshInfo">刷新</button>
+<button class="btn small" id="logs">导出诊断日志</button><p id="performance"></p>
 <pre id="diagnostics" style="white-space:pre-wrap;line-height:1.7"></pre></div>
+<div class="card"><h3>阅读数据与隐私</h3>
+<p>备份包含阅读进度、收藏、书签、笔记、统计和设置，不含书籍和网络密钥。恢复将替换现有阅读数据。请先复制原书到新设备，接通电源，保持设备在 Wi-Fi 设置页。</p>
+<div class="commands"><button class="btn small" id="backup">下载阅读备份</button>
+<button class="btn small" id="undo">下载恢复前备份</button></div>
+<input class="field" type="file" id="archive" accept=".air">
+<button class="btn" id="restore">校验并恢复</button>
+<p>可单独保存当前 Wi-Fi 与天气配置。加密文件保存在 SD 卡，仅本机可恢复，恢复出厂设置会清除密钥。</p>
+<div class="commands"><button class="btn small" id="seal">加密保存配置</button>
+<button class="btn small" id="unseal">恢复本机配置</button></div>
+<div class="commands"><button class="btn small" id="rotate">换一个管理密码</button>
+<button class="btn small" id="logout">退出登录</button>
+<button class="btn small danger" id="resetDevice">恢复出厂设置</button></div>
+<p id="maintenanceResult" role="status"></p></div>
 <div class="card"><h3>摘录与笔记</h3>
 <button class="btn small" id="readNotes">查看笔记</button>
 <button class="btn small" id="downloadTxt">导出 TXT</button>
 <button class="btn small" id="downloadMd">导出 Markdown</button>
-<div id="notes"></div></div>
+<input class="field" id="noteSearch" placeholder="搜索书名、章节、原文、笔记和标签">
+<label><input type="checkbox" id="starOnly"> 仅收藏</label>
+<p>导出当前筛选的全部笔记</p><div id="notes"></div>
+<div class="commands"><button id="prevNotes" class="btn small">上一页</button>
+<span id="noteCount"></span><button id="nextNotes" class="btn small">下一页</button></div></div>
 <div class="card"><h3>全文搜索</h3><p>先在阅读器打开全文搜索。请关闭节能模式并保持 Wi-Fi 连接，搜索结果会显示在阅读器上。</p>
 <form id="searchForm"><input id="keyword" class="field" required placeholder="输入关键词"><button class="btn">在书中查找</button></form></div>
 <div class="card"><h3>自定义屏保</h3><p>上传图片后，在系统设置的书架布局项短按电源键切换屏保。</p>
@@ -69,13 +102,125 @@ async function api(url,opt={}){
   const r=await fetch(url,{...opt,headers:{...opt.headers,'X-Reader-Session':session}});
   if(r.status===401)lockAdmin();
   if(!r.ok)throw new Error(await r.text()||r.statusText);return r.json()}
-$$('nav button').forEach(b=>b.onclick=()=>{$$('nav button').forEach(x=>x.classList.toggle('active',x===b));$$('.panel').forEach(x=>x.classList.toggle('active',x.id===b.dataset.tab));if(b.dataset.tab==='device'){loadVersion();loadDiagnostics()}if(b.dataset.tab==='books'||b.dataset.tab==='fonts')loadFiles(b.dataset.tab)});
+$$('nav button').forEach(b=>b.onclick=()=>{$$('nav button').forEach(x=>x.classList.toggle('active',x===b));$$('.panel').forEach(x=>x.classList.toggle('active',x.id===b.dataset.tab));if(b.dataset.tab==='device'){loadVersion();loadDiagnostics()}if(['device','books'].includes(b.dataset.tab))loadTasks().catch(()=>toast('请刷新任务'));if(b.dataset.tab==='books'||b.dataset.tab==='fonts')loadFiles(b.dataset.tab)});
 function selectWeatherLocation(value){const select=$('#weatherLocation');value=value||'';if(value&&![...select.options].some(option=>option.value===value)){const option=document.createElement('option');option.value=value;option.textContent='当前配置（'+value+'）';select.prepend(option)}select.value=value}
 async function loadStatus(){try{statusData=await api('/api/status');$('#mode').textContent=statusData.mode==='provisioning'?'配网热点 · '+statusData.ap_ssid:'局域网管理';$('#mode').classList.add('ok');$('#sd').textContent=statusData.sd_mounted?'SD 卡已挂载':'未发现 SD 卡';$('#sd').classList.toggle('ok',statusData.sd_mounted);$('#ssid').value=statusData.wifi_ssid||'';$('#weatherHost').value=statusData.weather_host||'';selectWeatherLocation(statusData.weather_location);$('#keyState').textContent=statusData.weather_key_configured?'API Key 已保存；留空不会覆盖。':'尚未配置 API Key。';if(statusData.mode!=='provisioning')$('#provision').textContent='可在局域网中修改 Wi-Fi。保存后设备将重启并连接新网络。'}catch(e){toast('无法读取设备状态')}}
 async function scanWifi(){const box=$('#networks');box.innerHTML='<div class="empty">正在扫描附近网络…</div>';try{const list=await api('/api/wifi/scan');box.innerHTML=list.length?'':'<div class="empty">未发现网络</div>';list.forEach(n=>{const e=document.createElement('div');e.className='network';e.innerHTML='<div><strong></strong><br><small>'+(n.secure?'需要密码':'开放网络')+'</small></div><span class="signal">'+n.rssi+' dBm</span>';e.querySelector('strong').textContent=n.ssid;e.onclick=()=>{$('#ssid').value=n.ssid;$('#wifiPassword').focus()};box.appendChild(e)})}catch(e){box.innerHTML='<div class="empty">扫描失败，请重试</div>'}}
 $('#wifiForm').onsubmit=async e=>{e.preventDefault();try{await api('/api/wifi',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams(new FormData(e.target))});toast('已保存，设备正在重启…')}catch(x){toast('连接已断开；设备可能正在重启')}};
 $('#weatherForm').onsubmit=async e=>{e.preventDefault();try{await api('/api/weather',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams(new FormData(e.target))});$('#weatherKey').value='';$('#keyState').textContent='API Key 已保存；留空不会覆盖。';toast('天气配置已保存')}catch(x){toast('保存失败：'+x.message)}};
 function formatSize(n){if(n<1024)return n+' B';if(n<1048576)return(n/1024).toFixed(1)+' KB';return(n/1048576).toFixed(1)+' MB'}
+function control(label,run){
+  const button=document.createElement('button');
+  button.className='btn small';button.textContent=label;button.type='button';
+  button.onclick=async()=>{button.disabled=true;try{await run()}catch(e){toast(e.message)}finally{button.disabled=false}};
+  return button;
+}
+function saveBlob(blob,name){
+  const link=document.createElement('a');
+  link.href=URL.createObjectURL(blob);link.download=name;link.click();
+  setTimeout(()=>URL.revokeObjectURL(link.href),30000);
+}
+async function download(url,options,name){
+  const response=await fetch(url,{...options,headers:{...options.headers,'X-Reader-Session':session}});
+  if(response.status===401)lockAdmin();
+  if(!response.ok)throw Error(await response.text());
+  saveBlob(await response.blob(),name);
+}
+async function manage(op,name='',to=''){
+  const options={method:'POST',body:new URLSearchParams({op,name,to})};
+  if(op==='download')return download('/api/manage',options,name.split('/').pop());
+  return api('/api/manage',options);
+}
+function action(id,run){
+  const button=$('#'+id);
+  button.onclick=async()=>{button.disabled=true;try{await run()}catch(e){toast(e.message)}finally{button.disabled=false}};
+}
+async function moveBooks(names,rename){
+  if(!names.length)return toast('请先选择书籍');
+  const dest=prompt(rename?'输入完整新路径，保留扩展名':'输入已有分类目录，留空移至根目录',rename?names[0]:'');
+  if(dest===null)return;
+  let failed=0;
+  for(const name of names){
+    const to=rename?dest:(dest?dest.replace(/\/+$/,'')+'/':'')+name.split('/').pop();
+    if(to!==name)try{await manage('move',name,to)}catch(e){failed++}
+  }
+  toast(failed?'未移动 '+failed+' 本，请检查重名或目录':'已移动，请等待书架刷新');
+  watchTasks();
+}
+action('moveMany',()=>moveBooks([...$$('#booksFiles input:checked')].filter(x=>x.closest('.file').style.display!=='none').map(x=>x.value),false));
+for(const [id,op] of [['newFolder','mkdir'],['rmFolder','rmdir']])action(id,async()=>{
+  const name=prompt('分类目录路径，例如 小说/科幻。上级目录必须存在');
+  if(!name||op==='rmdir'&&!confirm('删除空目录 '+name+'？'))return;
+  await manage(op,name);toast('目录操作完成');
+});
+let taskTimer;
+function watchTasks(){
+  if(taskTimer)clearTimeout(taskTimer);
+  taskTimer=setTimeout(async()=>{
+    taskTimer=null;
+    if(!session)return;
+    try{
+      const t=await loadTasks();
+      if(!t.indexing&&!t.waiting&&t.pagination<0)await loadFiles('books');
+    }catch(e){toast('请刷新任务')}
+  },3000);
+}
+async function loadTasks(){
+  const t=await api('/api/tasks');
+  if(t.indexing||t.waiting||t.pagination>=0)watchTasks();
+  $('#indexInfo').textContent=t.waiting?'书架等待刷新，请在设备上返回首页':t.indexing?'书架索引 '+t.progress+'%':t.pagination>=0?'正文分页 '+t.pagination+'%':'后台任务空闲';
+  $('#stopIndex').disabled=!t.rebuilding;
+  $('#spaceBar').value=t.total?100*(t.total-t.free)/t.total:0;
+  $('#spaceInfo').textContent='可用 '+formatSize(t.free)+' / '+formatSize(t.total)+' · 暂存上限 512 MiB';
+  $('#performance').textContent='本次启动翻页 '+t.turns+' 次 · 最近 '+t.last+' ms · 平均 '+t.mean+' ms · 最慢 '+t.peak+' ms';
+  const box=$('#pending');box.textContent=t.pending.length?'重新选择同一文件即可续传':'无待续传文件';
+  for(const task of t.pending){
+    const p=document.createElement('p');p.textContent=task.name+' · '+formatSize(task.size)+' ';
+    p.append(control('清理',async()=>{
+      if(!confirm('清除未完成的上传 '+task.name+'？'))return;
+      await manage('discard',task.name);await loadTasks();
+    }));box.append(p);
+  }
+  return t;
+}
+action('refreshTasks',loadTasks);
+action('stopIndex',async()=>{await manage('cancel-index');await loadTasks()});
+action('logs',async()=>{
+  const t=await loadTasks();delete t.pending;
+  saveBlob(new Blob([JSON.stringify({device:await api('/api/diagnostics'),metrics:t},null,2)]),'diagnostics.json');
+});
+async function maintenance(op,body){
+  const out=$('#maintenanceResult');
+  const headers={'X-Action':op};
+  if(['restore','unseal','RESET'].includes(op))headers['X-Confirm']='CONFIRM';
+  const options={method:'POST',headers,body};
+  out.textContent='处理中，请保持供电和网络连接';
+  try{
+    if(op==='backup'||op==='undo'){
+      await download('/api/maintenance',options,op+'.air');
+      out.textContent='备份已下载，请妥善保存';
+    }else{
+      await api('/api/maintenance',options);
+      out.textContent=op==='seal'?'已在 SD 卡上加密保存':'即将重启，请重新登录';
+      if(op!=='seal')lockAdmin();
+    }
+  }catch(e){out.textContent='操作未确认，请检查 SD 卡和设备状态。'+e.message}
+}
+for(const op of ['backup','undo','seal'])action(op,()=>maintenance(op));
+action('restore',()=>{
+  const file=$('#archive').files[0];
+  if(!file||file.size>67108864)return toast('请选择 64 MiB 以内的阅读备份');
+  if(confirm('恢复会替换所有阅读数据并重启，确定继续？'))return maintenance('restore',file);
+});
+action('unseal',()=>confirm('恢复 Wi-Fi 和天气配置并重启？')&&maintenance('unseal'));
+action('resetDevice',()=>{
+  if(confirm('恢复出厂设置会清除网络、天气、配置密钥和系统设置，保留书籍及阅读记录。')&&
+     prompt('输入 RESET 确认恢复出厂设置并重启')==='RESET')return maintenance('RESET');
+});
+for(const op of ['rotate','logout'])action(op,async()=>{
+  await api('/api/'+op,{method:'POST'});lockAdmin();
+  if(op==='rotate')$('#loginTip').textContent='请在设备 Wi-Fi 设置页查看新密码';
+});
 function filterBooks(){
   const filter=$('#filterBooks').value.toLowerCase();
   $$('#booksFiles .file').forEach(row=>row.style.display=row.dataset.name.toLowerCase().includes(filter)?'':'none');
@@ -89,7 +234,7 @@ async function loadFiles(type){
     box.textContent=list.length?'':'目录为空';
     for(const f of list){
       const row=document.createElement('div'), name=document.createElement('label');
-      row.className='file';row.dataset.name=f.name;name.className='file-name';
+      row.className='file';row.dataset.name=[f.name,f.title,f.author].join(' ');name.className='file-name';
       if(type==='books'){
         const check=document.createElement('input');
         check.type='checkbox';check.value=f.name;name.append(check);
@@ -98,7 +243,18 @@ async function loadFiles(type){
       const size=document.createElement('span');size.className='size';
       size.textContent=(f.percent>=0?f.percent+'% · ':'')+formatSize(f.size);
       const del=document.createElement('button');del.className='btn small';del.textContent='删除';
-      del.onclick=()=>removeFiles(type,[f.name]);row.append(name,size,del);box.append(row);
+      del.onclick=()=>removeFiles(type,[f.name]);row.append(name,size,del);
+      if(type==='books'){
+        const ops=document.createElement('div');ops.className='commands';
+        const detail=document.createElement('small');detail.textContent=[f.title,f.author].filter(Boolean).join(' · ');
+        ops.append(detail,control('下载',()=>manage('download',f.name)),control('移动/重命名',()=>moveBooks([f.name],true)));
+        if(/\.txt$/i.test(f.name))ops.append(control('编码',async()=>{
+          const mode=prompt('0 自动，1 UTF-8，2 GB18030 / GBK，3 UTF-16 LE，4 UTF-16 BE','0');
+          if(mode!==null&&/^[0-4]$/.test(mode)){await manage('encoding',f.name,mode);watchTasks();toast('已保存，刷新书架后生效')}
+        }));
+        row.append(ops);
+      }
+      box.append(row);
     }
     if(type==='books')filterBooks();
   }catch(e){box.textContent='无法读取文件，请检查 SD 卡'}
@@ -112,10 +268,15 @@ async function removeFiles(type,names){
   if(!confirm('确定删除'+(names.length===1?'“'+names[0]+'”':names.length+' 个选中文件')+'吗？'))return;
   let failed=0;
   for(const name of names){
-    try{await api('/api/files?type='+type+'&name='+encodeURIComponent(name),{method:'DELETE'})}
+    try{
+      const encoded=encodeURIComponent(name);
+      if(type==='books'&&encoded.length>=490)await manage('delete',name);
+      else await api('/api/files?type='+type+'&name='+encoded,{method:'DELETE'});
+    }
     catch(e){failed++}
   }
   toast('已删除 '+(names.length-failed)+' 个，失败 '+failed+' 个');await loadFiles(type);
+  if(type==='books'&&failed<names.length)watchTasks();
 }
 async function wallpaper(file){
   const image=await createImageBitmap(file),canvas=document.createElement('canvas');
@@ -146,8 +307,18 @@ async function uploadFile(type,input){
   bar.dataset.busy='1';bar.style.display='block';fill.style.width='0';
   const cancel=document.createElement('button'),info=document.createElement('p');
   cancel.className='btn small';cancel.type='button';cancel.textContent='取消上传';bar.after(info,cancel);
-  let xhr,stopped=false,done=0;
-  cancel.onclick=()=>{stopped=true;if(xhr)xhr.abort()};
+  let xhr,stopped=false,done=0,paused=false,wake;
+  const queue=$('#queue');
+  const entries=files.map(f=>{
+    const p=document.createElement('p');p.textContent=f.name+' · 等待';
+    if(type==='books')queue.append(p);return p;
+  });
+  const pause=control('暂停',()=>{
+    paused=!paused;pause.textContent=paused?'继续':'暂停';
+    if(wake)wake();
+  });
+  if(type==='books')bar.after(info,pause,cancel);
+  cancel.onclick=()=>{stopped=true;if(wake)wake();if(xhr)xhr.abort()};
   try{
     for(let file of files){
       if(type==='screen')file=await wallpaper(file);
@@ -158,7 +329,7 @@ async function uploadFile(type,input){
       if(name.length>240)throw Error('文件名过长');
       const head=new Uint8Array([name.length&255,name.length>>8]);
       const label=(done+1)+'/'+files.length+' '+file.name+' ';
-      info.textContent=label+'正在校验';
+      entries[done].textContent=label+'上传中';info.textContent=label+'正在校验';
       const crc=book?await fileCrc(file,()=>stopped):'';
       let replace=0,start=Date.now(),base=0;
       function send(offset,end){
@@ -187,9 +358,9 @@ async function uploadFile(type,input){
           xhr.send(new Blob([head,name,file.slice(offset,end)]));
         });
       }
-      async function probeOffset(){
+      async function probeOffset(final=false){
         for(let attempt=0;;attempt++){
-          try{return await send(0,0)}
+          try{return await send(final?file.size:0,0)}
           catch(error){
             if(stopped||!session||attempt===3||xhr.status>=400&&xhr.status<500)throw error;
             await new Promise(r=>setTimeout(r,500*(attempt+1)));
@@ -206,6 +377,12 @@ async function uploadFile(type,input){
         start=Date.now();base=probe.offset;
         let offset=base,retries=0;
         while(offset<file.size){
+          if(paused){
+            entries[done].textContent=label+'已暂停';
+            await new Promise(resolve=>{wake=resolve});wake=null;
+            entries[done].textContent=label+'上传中';
+          }
+          if(stopped)throw Error('已取消上传');
           const end=Math.min(file.size,offset+524288);
           try{
             const ack=await send(offset,end);
@@ -214,19 +391,29 @@ async function uploadFile(type,input){
           }catch(error){
             if(stopped||!session||++retries>3)throw error;
             await new Promise(r=>setTimeout(r,500*retries));
-            const state=await probeOffset();
+            const state=await probeOffset(end===file.size);
+            if(state.published&&state.offset===file.size){offset=state.offset;break}
             if(!replace&&state.exists)throw Error('文件已存在，请刷新列表');
             offset=state.offset;
           }
         }
       }
+      entries[done].textContent=file.name+' · 已完成';
       done++;
     }
     toast('已上传 '+done+' 个文件');
-  }catch(e){toast(e.message+'，已完成 '+done+' 个')}
+  }catch(e){
+    if(type==='books'&&done<files.length){
+      for(let i=done;i<files.length;i++)entries[i].textContent=files[i].name+' · '+(i>done?'未上传':stopped?'已取消':e.message);
+      const retry=control('重试剩余任务',()=>{retry.remove();return uploadFile(type,{files:files.slice(done)})});
+      entries[done].append(retry);
+    }
+    toast(e.message+'，已完成 '+done+' 个')
+  }
   finally{
-    delete bar.dataset.busy;bar.style.display='none';input.value='';cancel.remove();info.remove();
+    delete bar.dataset.busy;bar.style.display='none';input.value='';cancel.remove();info.remove();pause.remove();
     if(type!=='screen'&&done&&session)await loadFiles(type);
+    if(type==='books'&&done&&session)watchTasks();
   }
 }
 $('#searchForm').onsubmit=async e=>{
@@ -243,40 +430,71 @@ $('#refreshInfo').onclick=loadDiagnostics;
 function noteTitle(n){
   return [n.title,n.chapter,'第 '+n.page+' 页','@'+n.offset,n.time?new Date(n.time*1000).toLocaleString():'未校时'].join(' · ');
 }
+let notePage=0;
+function matchesNote(n){
+  const key=$('#noteSearch').value.trim().toLowerCase();
+  return (!$('#starOnly').checked||n.star)&&[noteTitle(n),n.text,n.tags,n.excerpt].join(' ').toLowerCase().includes(key);
+}
+async function filteredNotes(all){
+  const rows=[];
+  const direct=!all&&!$('#starOnly').checked&&!$('#noteSearch').value.trim();
+  for(let start=direct?notePage*12:0;;start+=32){
+    const batch=await api('/api/notes?start='+start);
+    if(!Array.isArray(batch))throw Error('无效的笔记数据');
+    for(const n of batch)if(matchesNote(n))rows.push(n);
+    if(direct||batch.length<32||!all&&rows.length>(notePage+1)*12)
+      return all||direct?rows:rows.slice(notePage*12);
+  }
+}
 async function loadNotes(){
   const box=$('#notes');
   try{
-    const notes=await api('/api/notes');
-    box.textContent=notes.length?'':'暂无笔记';
-    notes.forEach((n,index)=>{
-      const title=document.createElement('h4'),quote=document.createElement('blockquote');
-      const text=document.createElement('textarea'),save=document.createElement('button');
+    const rows=await filteredNotes(false);
+    const notes=rows.slice(0,12);
+    $('#noteCount').textContent='第 '+(notePage+1)+' 页';
+    $('#nextNotes').disabled=rows.length<=12;
+    $('#prevNotes').disabled=!notePage;
+    box.textContent=notes.length?'':'本页暂无笔记';
+    for(const n of notes){
+      const card=document.createElement('article'),title=document.createElement('h4'),quote=document.createElement('blockquote');
+      const text=document.createElement('textarea'),tags=document.createElement('input');
       title.textContent=noteTitle(n);quote.textContent=n.excerpt;text.className='field';text.value=n.text;
-      save.className='btn small';save.textContent='保存笔记';
-      save.onclick=async()=>{
-        if(new TextEncoder().encode(text.value).length>255)return toast('笔记不能超过 255 字节');
-        try{
-          await api('/api/notes',{method:'POST',body:new URLSearchParams({index,book:n.book,text:text.value})});
-          toast('已保存');
-        }catch(e){toast('保存失败，请重新读取笔记')}
+      tags.value=n.tags||'';tags.className='field';tags.placeholder='标签，用空格分隔';
+      const update=async del=>{
+        if(del&&!confirm('删除这条笔记和摘录？'))return;
+        if(new TextEncoder().encode(text.value).length>255||new TextEncoder().encode(tags.value).length>63)
+          return toast('笔记最多 255 字节，标签最多 63 字节');
+        const body=new URLSearchParams({id:n.id,book:n.book,text:text.value,tags:tags.value,star:n.star,del:+del});
+        await api('/api/notes',{method:'POST',body});toast(del?'已删除':'已保存');
+        if(del)await loadNotes();
       };
-      box.append(title,quote,text,save);
-    });
+      const star=control(n.star?'取消收藏':'收藏',async()=>{
+        n.star=n.star?0:1;
+        try{await update(false)}catch(e){n.star=n.star?0:1;throw e}
+        star.textContent=n.star?'取消收藏':'收藏';
+      });
+      const ops=document.createElement('div');ops.className='commands';
+      ops.append(control('保存笔记',()=>update(false)),star,control('删除',()=>update(true)));
+      card.append(title,quote,text,tags,ops);box.append(card);
+    }
   }catch(e){box.textContent='读取笔记失败'}
 }
+action('prevNotes',()=>{notePage=Math.max(0,notePage-1);return loadNotes()});
+action('nextNotes',()=>{notePage++;return loadNotes()});
+$('#starOnly').onchange=()=>{notePage=0;return loadNotes()};
 function formatNotes(notes,md){
-  return notes.map(n=>(md?'## ':'')+noteTitle(n)+'\n\n'+(md?'> ':'')+n.excerpt+'\n\n'+n.text+'\n').join('\n');
+  return notes.map(n=>(md?'## ':'')+noteTitle(n)+'\n\n'+(md?'> ':'')+n.excerpt+'\n\n'+n.text+'\n'+(n.star?'★ ':'')+(n.tags||'')+'\n').join('\n');
 }
 async function downloadNotes(md){
   try{
-    const notes=await api('/api/notes');
+    const notes=await filteredNotes(true);
     if(!notes.length)return toast('暂无笔记');
     const a=document.createElement('a');
     a.href=URL.createObjectURL(new Blob([formatNotes(notes,md)],{type:'text/plain;charset=UTF-8'}));
     a.download=md?'notes.md':'notes.txt';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),5000);
   }catch(e){toast('导出失败')}
 }
-$('#readNotes').onclick=loadNotes;
+$('#readNotes').onclick=()=>{notePage=0;return loadNotes()};
 $('#downloadTxt').onclick=()=>downloadNotes(false);
 $('#downloadMd').onclick=()=>downloadNotes(true);
 async function loadVersion(){

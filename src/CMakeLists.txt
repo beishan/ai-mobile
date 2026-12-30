@@ -1,5 +1,8 @@
 idf_component_register(
     SRCS
+        "platform/esp_maintenance.c"
+        "app/text_codec.c"
+        "app/archive.c"
         "platform/reader_info.c"
         "app/notes.c"
         "platform/resume.c"

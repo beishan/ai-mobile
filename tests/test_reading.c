@@ -249,20 +249,20 @@ static void test_navigation_and_cache(void) {
     app_init(&app);
     FILE *file = fopen("zz-long.txt", "wb");
     assert(file);
-    for (int i = 0; i < 100000; i++) {
+    for (int i = 0; i < 200000; i++) {
         if (!(i % 10)) fprintf(file, "Chapter %d\n", i / 10 + 1);
         fprintf(file, "Page %d\f", i);
     }
     assert(!fclose(file));
-    for (int i = 105; i < 2000; i++) {
+    for (int i = 105; i < 5000; i++) {
         char path[48], body[80];
         snprintf(path, sizeof(path), "lib-%04d.txt", i);
         snprintf(body, sizeof(body), "Volume %04d\fend", i);
         write_text(path, body);
         if (i == 499) assert(reader_library_load_directory(".") == 500);
     }
-    assert(reader_library_load_directory(".") == 2000);
-    assert(file_browser_open(".") >= 2000);
+    assert(reader_library_load_directory(".") == 5000);
+    assert(file_browser_open(".") >= 5000);
     app_init(&app);
     app.page = APP_PAGE_FILE_BROWSER;
     int found = -1;
@@ -274,10 +274,18 @@ static void test_navigation_and_cache(void) {
     assert(app.file_browser_selection == found);
     ui_render_page(&frame, &app, &font);
     app_handle_button(&app, APP_BUTTON_HOME);
-    assert(app.page == APP_PAGE_READER && app.current_book == 1999);
+    assert(app.page == APP_PAGE_READER && app.current_book == 4999);
     reading_complete_simulator_work(&app);
-    assert(reader_library_book_count() == 2000);
-    assert(reader_library_chapter_count(1999) == 10000 && reader_library_page_count(1999) == 100000);
+    assert(reader_library_book_count() == 5000);
+    assert(reader_library_chapter_count(4999) == 20000 && reader_library_page_count(4999) == 200000);
+    for (int turn=0;turn<10000;turn++) {
+        reading_move(&app,turn);
+        char expected[44];
+        if (turn%10) snprintf(expected,sizeof(expected),"Page %d",turn);
+        else snprintf(expected,sizeof(expected),"Chapter %d\nPage %d",turn/10+1,turn);
+        assert(app.reader_page==turn && !strcmp(reader_library_page_text(4999,turn),expected));
+    }
+    puts("10000 sequential page reads passed");
     reading_move(&app, 40523);
     menu(&app, 0);
     assert(app.reader_catalog_selection == 4052);
@@ -293,7 +301,7 @@ static void test_navigation_and_cache(void) {
     assert(app.jump_digit == 10);
     for (int i = 0; i < 5; i++) app_handle_button(&app, APP_BUTTON_UP);
     app_handle_button(&app, APP_BUTTON_HOME);
-    assert(app.reader_page == 49999);
+    assert(app.reader_page == 99999);
     for (int mode = 1; mode <= 2; mode++) {
         menu(&app, 4);
         for (int i = 0; i < mode; i++) app_handle_button(&app, APP_BUTTON_POWER);
@@ -311,37 +319,37 @@ static void test_navigation_and_cache(void) {
     app.reader_page_turn_mode = 2;
     app_handle_button(&app, APP_BUTTON_UP_HOLD);
     assert(app.reader_page == 15);
-    reading_move(&app, 99996);
+    reading_move(&app, 199996);
     menu(&app, 1);
     uint32_t id = app.reading.id;
     app_handle_button(&app, APP_BUTTON_BACK);
     assert(app.page == APP_PAGE_FILE_BROWSER && app.file_browser_selection == found);
-    assert(reader_library_open_book_file(1999, "./missing.txt") < 0);
-    assert(reader_library_book_count() == 2000 && reader_library_book_id(1999) == id);
+    assert(reader_library_open_book_file(4999, "./missing.txt") < 0);
+    assert(reader_library_book_count() == 5000 && reader_library_book_id(4999) == id);
     write_text("outside.txt", "x\fy\fz");
-    int external = reader_library_open_book_file(1999, "./outside.txt");
-    assert(external == 2000 && reader_library_book_count() == 2000);
+    int external = reader_library_open_book_file(4999, "./outside.txt");
+    assert(external == 5000 && reader_library_book_count() == 5000);
     assert(!reading_select(&app, external));
     reading_move(&app, 2);
-    assert(!reading_select(&app, 1999));
-    assert(app.reader_page == 99996 && reader_library_index_hit(1999) == 1);
+    assert(!reading_select(&app, 4999));
+    assert(app.reader_page == 199996 && reader_library_index_hit(4999) == 1);
     assert(!unlink("outside.txt"));
     assert(!rename("zz-long.txt", "zz-moved.txt"));
-    assert(reader_library_load_directory(".") == 2000);
+    assert(reader_library_load_directory(".") == 5000);
     app_init(&app);
-    assert(reader_library_book_id(1999) == id);
-    open_book(&app, 1999);
-    assert(reader_library_index_hit(1999) == 1 && app.reader_page == 99996);
-    assert(reading_mark_page(&app, 0) == 99996);
+    assert(reader_library_book_id(4999) == id);
+    open_book(&app, 4999);
+    assert(reader_library_index_hit(4999) == 1 && app.reader_page == 199996);
+    assert(reading_mark_page(&app, 0) == 199996);
     char path[80];
     snprintf(path, sizeof(path), "book-%08x.idx", id);
     write_text(path, "truncated");
-    assert(reader_library_load_directory(".") == 2000);
+    assert(reader_library_load_directory(".") == 5000);
     app_init(&app);
-    open_book(&app, 1999);
-    assert(app.reader_resume_pending && !reader_library_index_hit(1999));
+    open_book(&app, 4999);
+    assert(app.reader_resume_pending && !reader_library_index_hit(4999));
     reading_complete_simulator_work(&app);
-    assert(app.reader_page == 99996 && reader_library_chapter_count(1999) == 10000);
+    assert(app.reader_page == 199996 && reader_library_chapter_count(4999) == 20000);
 
     /* Recreate the on-disk state immediately after saving a page boundary. */
     reader_metrics_t m = reader_metrics(&app);
@@ -353,7 +361,7 @@ static void test_navigation_and_cache(void) {
     partial.fingerprint = reader_file_fingerprint(partial.content_path, 0, 0);
     assert(!reader_reserve_index(&partial, 2049, 205));
     for (int i = 0; i <= 2048; i++)
-        partial.page_offsets[i] = reader_library_anchor(1999, i) - 1;
+        partial.page_offsets[i] = reader_library_anchor(4999, i) - 1;
     memset(partial.chapters, 0, sizeof(chapter_t) * 205);
     for (int i = 0; i < 205; i++) {
         partial.chapters[i].page = i * 10;
@@ -363,26 +371,26 @@ static void test_navigation_and_cache(void) {
     assert(!reader_index_save(&partial, &layout, &cursor));
     free(partial.page_offsets);
     free(partial.chapters);
-    assert(reader_library_load_directory(".") == 2000);
+    assert(reader_library_load_directory(".") == 5000);
     app_init(&app);
-    open_book(&app, 1999);
+    open_book(&app, 4999);
     reading_complete_simulator_work(&app);
-    assert(reader_library_index_hit(1999) == 2);
-    assert(reader_library_chapter_count(1999) == 10000 && reader_library_page_count(1999) == 100000);
-    assert(strstr(reader_library_page_text(1999, 99999), "Page 99999"));
+    assert(reader_library_index_hit(4999) == 2);
+    assert(reader_library_chapter_count(4999) == 20000 && reader_library_page_count(4999) == 200000);
+    assert(strstr(reader_library_page_text(4999, 199999), "Page 199999"));
     assert(!unlink("zz-moved.txt"));
-    assert(reader_library_load_directory(".") == 1999 && access(path, F_OK));
-    assert(shelf_latest() != 1999);
-    puts("2000 books, 100000 pages, 10000 chapters, index resume and navigation passed");
+    assert(reader_library_load_directory(".") == 4999 && access(path, F_OK));
+    assert(shelf_latest() != 4999);
+    puts("5000 books, 200000 pages, 20000 chapters, index resume and navigation passed");
 }
 
 static void test_shelf_and_identity(void) {
     app_state_t app;
     app_init(&app);
     write_text("00-one.txt", "abc\fdef");
-    assert(reader_library_load_directory(".") == 2000);
+    assert(reader_library_load_directory(".") == 5000);
     int book = -1;
-    for (int i = 0; i < 2000; i++)
+    for (int i = 0; i < 5000; i++)
         if (!strcmp(reader_library_book_path(i), "./00-one.txt")) book = i;
     assert(book >= 0);
     open_book(&app, book);
@@ -397,7 +405,7 @@ static void test_shelf_and_identity(void) {
     assert(shelf_favorite(book));
     app_handle_button(&app, APP_BUTTON_DOWN);
     app_handle_button(&app, APP_BUTTON_HOME);
-    assert(shelf_book(0) == 1999);
+    assert(shelf_book(0) == 4999);
     app_handle_button(&app, APP_BUTTON_DOWN);
     app_handle_button(&app, APP_BUTTON_HOME);
     assert(shelf_book(0) == book);
@@ -414,7 +422,7 @@ static void test_shelf_and_identity(void) {
     char path[100];
     snprintf(path, sizeof(path), "reading-%08x.dat", old_id);
     write_text(path, "broken");
-    assert(reader_library_load_directory(".") == 2000);
+    assert(reader_library_load_directory(".") == 5000);
     app_init(&app);
     assert(shelf_auto_resume() && shelf_favorite(book));
     app_handle_button(&app, APP_BUTTON_POWER);
@@ -428,7 +436,7 @@ static void test_shelf_and_identity(void) {
     assert(app.reading.id == old_id && app.reader_page == 1);
     app_persistence_capture(&app, &saved);
     write_text("00-one.txt", "xyz\fuvw");
-    assert(reader_library_load_directory(".") == 2000);
+    assert(reader_library_load_directory(".") == 5000);
     app_init(&app);
     assert(!app_persistence_apply(&app, &saved) && !app.reading.id);
     assert(reader_library_book_id(book) != old_id && !shelf_favorite(book));
@@ -444,8 +452,14 @@ static void test_shelf_and_identity(void) {
     assert(shelf_count() == 0);
     app.shelf_filter = SHELF_TXT;
     shelf_rebuild(&app, -1);
-    assert(shelf_count() == 2000);
-    puts("Identity, history recovery, favorites, sorting and recent books passed");
+    assert(shelf_count() == 5000);
+    for (int i=0;i<1000;i++) {
+        assert(reader_library_ensure_book_layout(500)>=0 && reader_library_page_count(500)>0);
+        assert(*reader_library_page_text(500,0));
+        reader_library_release_layout(500);
+        assert(!reader_library_page_count(500));
+    }
+    puts("1000 open/release cycles, identity, history recovery, favorites, sorting and recent books passed");
 }
 
 typedef struct { int calls, timeouts, disconnect, book; } test_stream_t;
@@ -629,11 +643,14 @@ static void test_notes_and_storage(void) {
     reading_move(&a,4);
     assert(app_idle_seconds(&a)>=120);
     menu(&a,11);
-    app_handle_button(&a,APP_BUTTON_DOWN);
+    app_handle_button(&a,APP_BUTTON_UP);
     int pos=a.word_start;
     app_handle_button(&a,APP_BUTTON_POWER);
     app_handle_button(&a,APP_BUTTON_DOWN_HOLD);
     assert(a.word_length==30 && a.word_start==pos);
+    size_t remaining=strlen(reader_library_page_text(book,4)+pos);
+    assert(strlen(a.excerpt)>remaining);
+    assert(!strncmp(a.excerpt+remaining,reader_library_page_text(book,5),strlen(a.excerpt)-remaining));
     ui_render_page(&frame,&a,&font);
     app_handle_button(&a,APP_BUTTON_HOME);
     assert(a.note_status==1);
@@ -641,6 +658,10 @@ static void test_notes_and_storage(void) {
     note_t n;
     assert(notes_get(id,0,&n)==1 && n.offset==reader_library_anchor(book,4)+pos);
     assert(n.page==5 && !strcmp(n.excerpt,a.excerpt));
+    unsigned char marked[8];
+    notes_marks(id,reader_library_anchor(book,5),marked,64);
+    assert(marked[0]&1);
+    ui_render_page(&frame,&a,&font);
     assert(notes_edit(0,id+1,"wrong")<0 && !notes_edit(0,id,"我的笔记"));
     assert(notes_batch(0,&n,1)==1 && !strcmp(n.comment,"我的笔记"));
     app_handle_button(&a,APP_BUTTON_BACK);
@@ -680,13 +701,29 @@ static void test_notes_and_storage(void) {
     app_handle_button(&a,APP_BUTTON_DOWN);
     app_handle_button(&a,APP_BUTTON_HOME);
     assert(a.storage_status==1 && reader_library_book_id(book)==id);
+    reader_library_test_fail_growth();
+    assert(reader_library_rebuild(book)<0 && reader_library_book_id(book)==id);
+    assert(reader_library_page_count(book)>4 && *reader_library_page_text(book,4));
+    reader_library_cancel();
+    assert(reader_library_rebuild(-1)<0);
+    reader_library_reset_cancel();
     assert(!reader_library_rebuild(-1));
     assert(reader_library_load_directory(".")>0 && notes_get(id,0,&n)==1);
     assert(!strcmp(n.comment,"我的笔记"));
     app_init(&a);
     open_book(&a,book);
     assert(a.reading.mark_count==1);
-    puts("Excerpts, reflow, edits, export, cleanup, index rebuild and bookmark preservation passed");
+    a.page=APP_PAGE_BOOKSHELF;
+    a.shelf_filter=SHELF_ALL;
+    shelf_rebuild(&a,book);
+    a.shelf_menu_open=1;
+    a.shelf_menu_row=4;
+    app_handle_button(&a,APP_BUTTON_HOME);
+    assert(a.book_details);
+    ui_render_page(&frame,&a,&font);
+    app_handle_button(&a,APP_BUTTON_BACK);
+    assert(!a.book_details);
+    puts("Cross-page excerpts, allocation failure, reflow, edits, export, cleanup, index rebuild and bookmark preservation passed");
 }
 
 static int synthetic_read(void *context,char *buffer,int size) {

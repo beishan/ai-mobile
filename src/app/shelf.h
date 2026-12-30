@@ -9,10 +9,12 @@ enum { SORT_NAME, SORT_REVERSE, SORT_RECENT, SORT_IMPORT, SORT_PROGRESS, SHELF_S
 void shelf_init(const char *directory);
 void shelf_reload(void);
 void shelf_rebuild(app_state_t *app, int selected_book);
+const char *shelf_folder(int book);
 int shelf_count(void);
 int shelf_book(int row);
 int shelf_latest(void);
 int shelf_favorite(int book);
+int shelf_started(int book);
 int shelf_percent(int book);
 int64_t shelf_last_time(int book);
 int shelf_auto_resume(void);

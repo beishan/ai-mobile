@@ -208,9 +208,6 @@ void esp_services_handle_changes(app_state_t *app, const app_state_t *previous_a
     if (app->wifi_config_save_requested) {
         app->wifi_config_save_requested = 0;
         if (esp_time_sync_save_credentials(app->wifi_ssid, app->wifi_password) == 0) {
-            if (sd_mounted && esp_config_backup_save_platform() != 0) {
-                ESP_LOGW(TAG, "failed to back up Wi-Fi configuration to SD");
-            }
             ESP_LOGI(TAG, "Wi-Fi configuration saved; rebooting for network time sync");
             vTaskDelay(pdMS_TO_TICKS(250));
             if (esp_store_save_now(app) != 0) {

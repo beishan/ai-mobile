@@ -12,6 +12,10 @@ Current hardware target:
 
 The project is now reader-first. The old game module has been removed from the shared app state, home screen, renderer, and simulator flow.
 
+## Version 1.5.0
+
+The reader can import nested book folders, detect common Chinese TXT encodings, rebuild indexes in the background and display excerpts across pages. The Web interface adds file and upload management, filtered note exports and portable reading backups. See [backup and recovery](docs/OPERATION_MANUAL.md#backup-and-recovery) before changing devices or resetting credentials.
+
 ## Build
 
 ```bash
@@ -25,11 +29,16 @@ make reader_sim_sdl
 make test
 make test-external-font
 node tests/test_admin.js
+PYTHONPATH=. python3 tests/test_reader_soak.py
 ```
 
 The Web tests use Node 18+ with mocked requests. For JPEG previews in desktop builds, install libjpeg-turbo with pkg-config metadata before building. ESP32 uses the on-chip JPEG decoder.
 
-The reader tests build isolated libraries of 100, 500 and 2,000 books. A 100,000-page fixture with 10,000 chapters covers cache recovery, resuming from an interrupted index, jumps and late chapters. Other tests cover bookmarks, renamed and replaced files, sorting, recent books, notes after reflow, 727 EPUB spine entries and interrupted uploads of 50, 100 and 200 MiB. Allow roughly 400 MiB of free space for the transfer tests.
+Run `make benchmark-scan` to measure the CPU time of a cold scan and five repeated scans of 5,000 short TXT files on the host.
+
+The largest host fixture contains 5,000 books, including one with 200,000 pages and 20,000 chapters. The suites exercise 10,000 sequential page reads, 1,000 layout open/release cycles, 10,000 notes, 100 restore cycles, 100 interrupted uploads and transfers up to 200 MiB. Allow at least 500 MiB of free space. These counts measure host software paths. See [hardware validation](docs/OPERATION_MANUAL.md#hardware-validation) for physical tests.
+
+GitHub Actions runs host tests with and without AddressSanitizer and UndefinedBehaviorSanitizer, the SDL smoke test, Node tests and both ESP-IDF builds. The build summary compares RAM and flash bytes to the previous push or pull request base when available. To compare local PlatformIO logs, run `python3 tools/firmware_sizes.py current.log previous.log`. Each log must contain both environments. Firmware artifacts are unsigned.
 
 Use `make test-panels` to run just the display tests. It compiles the same
 window and controller tests for both panels and checks HINK text rendering.
@@ -144,7 +153,7 @@ pio device monitor -e esp32-n16r8
 - `src/platform/esp_sd.c` mounts a FAT-formatted SPI SD card at `/sdcard`; startup indexes alphabetically sorted `.txt` and `.epub` files from `/sdcard/books`.
 - POWER long press is detected after 1200ms, synchronously saves reading state, sleeps the active panel, stops Wi-Fi/Web services, and enters GPIO-wakeable light sleep.
 - `src/app/reader_library.c` indexes TXT and EPUB files. Per-book `.idx` files under `/sdcard/.ai_mobile/indexes` or `out/indexes` store variable-length offset and chapter tables. The first nine books get previews. Large indexes load when selected. Background work saves checkpoints at 2,048 pages and each doubling thereafter. Corrupt indexes are rebuilt and a successful directory scan removes obsolete indexes.
-- `shelf.dat` holds favorites, first-seen order, reading times, progress and the startup resume preference. Books imported in one scan use modification time to break ties. Sort and filter choices last for the session.
+- `shelf.dat` and its incremental journal `shelf.log` hold favorites, first-seen order, reading times, progress and the startup resume preference. Books imported in one scan use modification time to break ties. Sort and filter choices last for the session.
 - `src/app/app_persistence.c` captures durable app state into a versioned text payload, with simulator file save/load wired through `out/app_state.txt` and ESP32 NVS save/load wired through the `reader/app_state` key.
 - The desktop simulators load TXT and EPUB files from `assets/books/realbook`; no built-in book-text fallback is provided.
 - Text sources may use form-feed (`\f`) for explicit page breaks; plain text without page breaks is split automatically on UTF-8-safe boundaries.

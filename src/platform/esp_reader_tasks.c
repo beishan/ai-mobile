@@ -15,6 +15,7 @@ static const char *TAG = "reader_tasks";
 #define READER_PAGINATION_TASK_STACK_SIZE 10240
 #define PAGE_PREFETCH_TASK_STACK_SIZE 4096
 
+static int maintenance;
 static TaskHandle_t page_prefetch_task_handle;
 static int page_prefetch_book;
 static int page_prefetch_page;
@@ -29,7 +30,7 @@ static void sd_library_progress_callback(int book_index, int percent, void *cont
         esp_async_library_update_progress(100);
         return;
     }
-    progress = (book_index * 100 + percent) / total;
+    progress = maintenance>1 ? percent : (book_index * 100 + percent) / total;
     esp_async_library_update_progress(progress);
 }
 
@@ -62,7 +63,10 @@ static void sd_library_load_task(void *arg) {
     esp_async_library_update_total(total_count);
     esp_async_library_update_progress(0);
     reader_library_set_progress_callback(sd_library_progress_callback, NULL);
-    loaded_count = reader_library_load_directory(ESP_SD_BOOK_DIRECTORY);
+    int rc=maintenance ? reader_library_rebuild(maintenance-2) : 0;
+    if (maintenance) loaded_count=rc?-1:reader_library_book_count();
+    else loaded_count=reader_library_load_directory(ESP_SD_BOOK_DIRECTORY);
+    reader_library_reset_cancel();
     reader_library_set_progress_callback(NULL, NULL);
     if (loaded_count >= 0) esp_async_library_complete(loaded_count);
     else esp_async_library_fail();
@@ -70,6 +74,9 @@ static void sd_library_load_task(void *arg) {
 }
 
 int esp_reader_index(app_state_t *app) {
+    maintenance=app->reindex_requested;
+    app->reindex_requested=0;
+    reader_library_reset_cancel();
     esp_async_library_start();
     if (xTaskCreatePinnedToCore(sd_library_load_task, "book_index",
                                 SD_LIBRARY_TASK_STACK_SIZE, NULL,

@@ -74,7 +74,7 @@
 #define ESP_SD_PIN_MISO 21              /* SD -> MCU：SD 专用返回数据 */
 #define ESP_SD_MOUNT_POINT "/sdcard"
 #define ESP_SD_BOOK_DIRECTORY ESP_SD_MOUNT_POINT "/books"
-#define ESP_SD_MAX_OPEN_FILES 5
+#define ESP_SD_MAX_OPEN_FILES 12
 #define ESP_SD_SPI_HZ_KHZ 20000         /* 20 MHz：配合 16 KB FAT 簇写入，提高 Web 上传速度 */
 
 /* ----------------------------------------------------------------

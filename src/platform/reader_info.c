@@ -1,3 +1,6 @@
+#if defined(__linux__) && !defined(_DEFAULT_SOURCE)
+#define _DEFAULT_SOURCE
+#endif
 #include "app/reader_library_path.h"
 #include "platform/reader_info.h"
 #include "platform/storage_io.h"
@@ -38,20 +41,34 @@ void reader_info_power(int pct, int mv) {
     voltage = mv;
 }
 
-static uint64_t usage(const char *dir, int books) {
-    DIR *d = opendir(dir);
+static uint64_t tree_bytes(char path[560],int books,int depth) {
+    DIR *d=opendir(path);
     if (!d) return 0;
-    uint64_t bytes = 0;
+    size_t prefix=strlen(path);
+    uint64_t bytes=0;
     struct dirent *e;
-    char path[560];
-    while ((e = readdir(d))) {
+    while ((e=readdir(d))) {
         struct stat st;
-        if (books && !reader_path_has_book_extension(e->d_name)) continue;
-        if (snprintf(path,sizeof(path),"%s/%s",dir,e->d_name) < (int)sizeof(path) &&
-            !stat(path,&st) && S_ISREG(st.st_mode)) bytes += st.st_size;
+        const char *name=e->d_name;
+        if (*name=='.' || prefix+strlen(name)+2>560) continue;
+#ifndef ESP_PLATFORM
+        if (e->d_type==DT_LNK) continue;
+#endif
+        path[prefix]='/';
+        strcpy(path+prefix+1,name);
+        if (stat(path,&st)) continue;
+        if (books && S_ISDIR(st.st_mode) && depth<8) bytes+=tree_bytes(path,1,depth+1);
+        else if (S_ISREG(st.st_mode) && (!books || reader_path_has_book_extension(name))) bytes+=st.st_size;
     }
+    path[prefix]=0;
     closedir(d);
     return bytes;
+}
+
+static uint64_t usage(const char *dir,int books) {
+    char path[560];
+    snprintf(path,sizeof(path),"%s",dir);
+    return tree_bytes(path,books,0);
 }
 
 #define LINE(i,...) snprintf(info->rows[i],sizeof(info->rows[i]),__VA_ARGS__)
@@ -75,7 +92,7 @@ void reader_info_read(reader_info_t *info, int storage) {
         LINE(2,"已使用  %.1f MiB",(total-available)/1048576.0);
         LINE(3,"书籍  %.2f MiB",usage(BOOKS,1)/1048576.0);
         LINE(4,"字体  %.2f MiB",usage(FONTS,0)/1048576.0);
-        LINE(5,"EPUB 缓存  %.2f MiB",usage(EPUB,0)/1048576.0);
+        LINE(5,"正文缓存  %.2f MiB",usage(EPUB,0)/1048576.0);
         LINE(6,"索引缓存  %.2f MiB",usage(INDEXES,0)/1048576.0);
         if (available < 16777216) LINE(7,"剩余空间不足 16 MiB");
     } else if (storage) LINE(0,"SD 卡不可用");

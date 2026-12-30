@@ -2,6 +2,8 @@
 #define ESP_WEB_ADMIN_H
 
 #include "app/app_state.h"
+int esp_web_admin_refresh_password(void);
+void esp_web_admin_turn(int64_t elapsed);
 const char *esp_web_admin_password(void);
 int esp_web_admin_reboot_due(void);
 int esp_web_admin_busy(void);

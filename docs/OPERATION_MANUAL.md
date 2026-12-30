@@ -63,7 +63,7 @@ SD expansion-board wiring (shared SPI bus):
 | GND | GND | Common ground |
 | VCC | 3V3 | The module must be 3.3V compatible |
 
-Use a FAT32 card and put UTF-8 TXT and EPUB books in `/books`. The firmware mounts the card at `/sdcard` and builds the shelf in the background.
+Use a FAT32 card and put TXT and EPUB books in `/books`. Folders up to eight levels deep act as shelf categories. Keep each path below 512 bytes including the mount point. The Web manager allows up to 480 bytes relative to the books folder. The firmware mounts the card at `/sdcard` and builds the shelf in the background.
 An absent or invalid card leaves the bookshelf empty; the display and other
 applications continue to start. Both E-Ink and SD chip-select lines must remain high
 while the other device is using the shared bus.
@@ -74,7 +74,7 @@ while the other device is using the shared bus.
 |---|---|
 | Home | Short POWER continues the most recently opened shelf book. HOME on 阅读 opens the shelf. |
 | Shelf | Hold UP or DOWN to move nine books. Short POWER opens 书架管理. Use UP and DOWN to choose a row, HOME to cycle and BACK to close. |
-| Shelf management | 收藏 toggles a favorite. 排序 cycles name, reverse name, last read, import time and progress. 筛选 selects all, ten most recent, favorites, unread, in progress, finished, TXT or EPUB. 开机续读 toggles startup resume. |
+| Shelf management | 收藏 toggles a favorite. 排序 cycles name, reverse name, last read, import time and progress. 筛选 selects all, ten most recent, favorites, unread, in progress, finished, TXT or EPUB. 开机续读 toggles startup resume. 书籍详情 shows book metadata, 分类目录 selects a folder and 阅读状态 changes the reading status. The grid caches JPEG cover thumbnails. |
 | Files | Hold an arrow to move eight items. HOME opens the selected file or directory. BACK from reading returns to the same item. |
 | Reader | HOME opens the menu. 查看目录 starts on the current chapter. Holding an arrow in the catalog moves 14 chapters. 全屏刷新 clears residual ink. |
 | Reading settings | 长按翻页 selects one page, five pages or disabled. 刷新模式 selects 清晰, 均衡 or 快速. The cumulative area limit can force an earlier full refresh. |
@@ -93,17 +93,17 @@ Open a book, then press HOME to open the reading menu. BACK closes a tool.
 | 阅读统计 | Shows today's reading time, total time, current book activity, forward page turns and the current reading streak. UP/DOWN cycle through 7-day and 30-day reading charts and the last recorded battery level for each of 30 days. HOME cycles the daily goal through 30, 45, 60 and 15 minutes. Time pauses in menus and after two inactive minutes. Jumping or moving backward adds no turns. Reading the same pages again can add turns. The date and streak require a synchronized clock. The reader saves counters to the SD card in `.ai_mobile/activity.dat`. |
 | 页面样式 | Use UP/DOWN to select paragraph spacing, header, footer or progress bar. HOME toggles the option. Paragraph spacing changes pagination. Use 阅读设置 for external font families, font size, margins, indentation, line spacing and bold. |
 | 封面与插图 | UP/DOWN browse JPEG resources from the EPUB manifest. A declared JPEG cover appears first. The ESP32 decoder supports baseline JPEG files up to 2 MiB. The gallery displays pictures separately from the reading text. The catalog reads nested EPUB NAV or NCX links and uses XHTML headings when a useful navigation document is unavailable. |
-| 添加摘录 | Move the start on the current page with UP/DOWN. POWER switches between start and length. Hold an arrow to move ten characters. HOME saves up to 64 characters (192 UTF-8 bytes), book, chapter, original page, byte position and time. |
+| 添加摘录 | Move the start on the current page with UP/DOWN. POWER switches between start and length. Hold an arrow to move ten characters. HOME saves up to 64 characters (192 UTF-8 bytes), book, chapter, original page, byte position and time. An excerpt can continue onto the next available page. Saved excerpts are underlined. |
 | 我的笔记 | Browse this book's excerpts with UP/DOWN. HOME jumps using the saved byte position after layout changes. Wait for pagination if the position is outside the preview. |
-| 导出笔记 | Press HOME to write this book's TXT and Markdown files under `/sdcard/.ai_mobile/notes-<book ID>.*`. The editable records live in `notes.dat`. Older excerpts with an unset clock have time zero. |
+| 导出笔记 | Press HOME to write this book's TXT and Markdown files under `/sdcard/.ai_mobile/notes-<book ID>.*`. The reader retains legacy `notes.dat` records and appends checksummed additions, edits and deletions to `notes.log`. Keep both files together. Older excerpts with an unset clock have time zero. |
 
 Older indexes rebuild on first use. EPUB headings and whitespace are extracted differently in this release. Check the restored position and bookmarks in previously opened EPUBs after upgrading.
 
 ## Storage and diagnostics
 
-Open 系统设置 → 存储空间 to see total, free and used space and the sizes of books, fonts, EPUB text and indexes. A warning appears below 16 MiB free. UP/DOWN select an operation and HOME confirms. 浏览文件 opens the file browser. 清理失效缓存 removes orphaned EPUB text, tables of contents and index files. A complete shelf scan also cleans orphaned caches. Reading records, notes and bookmarks are separate.
+Open 系统设置 → 存储空间 to see total, free and used space and the sizes of books, fonts, cached text and indexes. A warning appears below 16 MiB free. UP/DOWN select an operation and HOME confirms. 浏览文件 opens the file browser. 清理失效缓存 removes orphaned EPUB text, tables of contents and index files. A complete shelf scan also cleans orphaned caches. Reading records, notes and bookmarks are separate.
 
-Select 重建单本索引 and tap POWER to change books. Holding an arrow skips ten books. Rebuilding a long book can take time. 重建全部索引 discards derived indexes and rescans the shelf. The first books receive previews and the rest rebuild on demand. Wait for active indexing or pagination to finish before performing maintenance.
+Select 重建单本索引 and tap POWER to change books. Holding an arrow skips ten books. Rebuilding a long book can take time. 重建全部索引 processes the current shelf one book at a time. Short POWER or the Web task panel cancels an active rebuild. Completed indexes remain usable. Opening an unfinished book can continue pagination from its last saved checkpoint. Wait for active indexing or pagination to finish before performing maintenance.
 
 Open 关于设备 or use 设备 → 设备诊断与存储 in the Web UI to inspect the running firmware, panel, chip, flash, app partition, memory, battery, SD, Wi-Fi signal, uptime and reset reason.
 
@@ -117,9 +117,30 @@ Select 书架布局 and tap POWER to cycle through the current page, a static cl
 
 Connect to a trusted LAN and open the reader's IP in a browser. Use the 16-character password shown on the reader's Wi-Fi settings screen. Restarting the Web service generates a new password. A new login replaces the previous session. After 15 minutes without requests, log in again. The provisioning hotspot only accepts Wi-Fi setup operations after login. Disable power saving to keep the server available during a session. The books tab accepts multiple TXT and EPUB files, shows favorites and progress, filters names, and asks for confirmation before deleting selected visible books. Refresh progress after reindexing. Each book can be up to 200 MiB. The browser first computes a checksum, then sends 512 KiB chunks. The queue shows progress, speed and estimated time remaining. Confirm overwrites before uploading. The existing book remains available until the completed upload passes CRC32 verification. Leave enough space for both copies. After a disconnect, reselect the same file to resume from the last saved offset. Incomplete files use the suffixes `.resume` and `.state`.
 
-In 设备, open 查看笔记 to edit comments of up to 255 UTF-8 bytes. Save changes before downloading TXT or Markdown. Web exports include all books.
+Use the upload queue to pause between chunks, continue, cancel, or retry the remaining files. Cancellation leaves resumable data on the card. Clear unwanted temporary files in the task panel. Pending book data shares a 512 MiB budget. Return to Home or the shelf on the device to allow a queued refresh. Search by path, title or EPUB author. You can download a book, create or remove empty folders, rename a book or move selected books into an existing folder. Keep its file type and avoid duplicate identical copies when relocating a book.
+
+TXT detection samples the first 8 KiB for UTF-8, BOMs, UTF-16 and GB18030 (including GBK and GB2312). Use 编码 to override ambiguous text, especially UTF-16 without a BOM. Converted UTF-8 copies live under `/sdcard/.ai_epub_cache`. The original stays intact. Book IDs stay stable across encoding changes, but correcting misdecoded text can change byte positions. Verify existing bookmarks and excerpts after a manual change.
+
+In 设备, open 查看笔记 to page through notes, edit comments up to 255 UTF-8 bytes, tag them with up to 63 bytes, mark favorites or delete entries. Save changes before downloading TXT or Markdown. Exports include every matching page across books. Use search or favorites to narrow the export.
 
 Open 全文搜索 on the reader and wait for pagination. In the browser's 设备 tab submit a keyword of up to 64 UTF-8 bytes. View results on the reader. The same tab can convert PNG or JPEG to a 480 × 800 JPEG screensaver and upload it to `/sdcard/sleep.jpg`.
+
+## Backup and recovery
+
+1. Wait for indexing and pagination to finish. Keep power connected and use a trusted LAN. Download a reading backup from 设备. Keep the file private. The versioned `.air` archive uses CRC32 to detect accidental damage and is limited to 64 MiB.
+2. Copy books separately, preserving their contents and folder layout. The archive contains reader settings, progress, bookmarks, shelf records, favorites, reading statistics, notes, search history and manual encoding choices. It excludes books, fonts, wallpapers, derived caches and credentials.
+3. On the destination reader, open system settings or Wi-Fi setup and select the archive in the Web interface. Confirm replacement. Leave room on the card for the incoming file, a copy of the existing state and the restored files. The reader validates the archive and saves the previous state before replacement. If interrupted, boot recovery uses the pending marker to roll back. Leave the card installed until restart finishes.
+4. Log in again and check the shelf, bookmarks and notes. Download the previous-state archive before another restore replaces it. To undo a successful restore, import that downloaded archive.
+
+The device stores Wi-Fi and weather credentials in NVS by default. A valid legacy `platform.cfg` fills missing settings and is removed after successful migration. Optional `platform.enc` uses AES-256-GCM for the active Wi-Fi and weather configuration. The key stays in that device's NVS. This file cannot migrate credentials to another device or survive erasure of the key. Logging out invalidates the current session. Rotating the Web password also generates a new one on the reader.
+
+Reset requires a confirmation and typing `RESET`. It clears system settings, network and weather configuration, and the credential backup key. Books and per-book reading data remain on the card. Remove the card before transferring ownership.
+
+## Hardware validation
+
+On each panel, check real display quality, SD and Wi-Fi behavior, same-device encrypted restore, manual encoding changes and recovery from interrupted writes using a spare card. Download the JSON diagnostics from the task panel to inspect storage and page-turn latency.
+
+For a 24-hour run, install pyserial and run `python3 tools/reader_soak.py /dev/cu.usbserial-DEVICE > out/soak.json` with the actual serial port. The monitor only reads 115200-baud telemetry. Use a button fixture or operator to generate at least 10,000 successful turn events, including one in the last five minutes. It reports p95 and worst latency and the minimum free internal and PSRAM bytes. It flags missing telemetry, counter gaps, restarts and common fault messages. The Python test replays synthetic serial data only.
 
 ## Firmware updates
 

@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.16)
 
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)
-set(READER_VERSION "1.4.0")
+set(READER_VERSION "1.5.0")
 if(CMAKE_BINARY_DIR MATCHES "hink-e037a03-a1")
     set(PROJECT_VER "${READER_VERSION}-hink")
 else()

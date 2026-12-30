@@ -165,7 +165,7 @@ int reader_index_epub_info(reader_book_slot_t *s) {
     int ok = file && fread(&h, sizeof(h), 1, file) == 1 &&
              h.version == 7 && h.id == s->id && h.fingerprint == s->fingerprint &&
              h.header_checksum == digest(0, &h, offsetof(index_header_t, header_checksum)) &&
-             !stat(s->content_path, &st) && (uint64_t)st.st_size == h.length &&
+             !stat(slot_source(s), &st) && (uint64_t)st.st_size == h.length &&
              !h.title[sizeof(h.title)-1] && !h.author[sizeof(h.author)-1];
     if (file) fclose(file);
     if (ok) {
@@ -187,7 +187,7 @@ int reader_index_save(const reader_book_slot_t *s, const reader_layout_t *layout
                       const reader_checkpoint_t *resume) {
     if (!s->cache_enabled) return 0;
     struct stat st;
-    if (stat(s->content_path, &st)) return -1;
+    if (stat(slot_source(s), &st)) return -1;
     index_header_t h = {0};
     h.version = 7;
     h.id = s->id;
@@ -225,7 +225,7 @@ static int load_index(reader_book_slot_t *s, const reader_layout_t *layout,
     struct stat text, index;
     char path[96];
     index_path(path, s->id);
-    if (file_commit_recover(path) || stat(path, &index) || stat(s->content_path, &text)) return 0;
+    if (file_commit_recover(path) || stat(path, &index) || stat(slot_source(s), &text)) return 0;
     FILE *file = fopen(path, "rb");
     if (!file) return 0;
     index_header_t h;
@@ -297,8 +297,19 @@ int reader_index_discard(const reader_book_slot_t *slot) {
     return file_commit_recover(path) || (unlink(path) && errno != ENOENT) ? -1 : 0;
 }
 
+static int compare_id(const void *a,const void *b) {
+    uint32_t x=*(const uint32_t *)a,y=*(const uint32_t *)b;
+    return (x>y)-(x<y);
+}
+
 int reader_index_cleanup(const reader_book_slot_t *slots, int count) {
     storage_io_lock(STORAGE_IO_BACKGROUND);
+    uint32_t *ids=malloc(2*(size_t)(count?count:1)*sizeof(*ids));
+    if (!ids) { storage_io_unlock(); return -1; }
+    uint32_t *legacy=ids+count;
+    for (int i=0;i<count;i++) { ids[i]=slots[i].id; legacy[i]=slots[i].legacy_id; }
+    qsort(ids,count,sizeof(*ids),compare_id);
+    qsort(legacy,count,sizeof(*ids),compare_id);
     DIR *dir = opendir(INDEX_ROOT);
     int rc = !dir && errno != ENOENT ? -1 : 0;
     if (dir) {
@@ -310,9 +321,7 @@ int reader_index_cleanup(const reader_book_slot_t *slots, int count) {
                 continue;
             int hint = !strcmp(entry->d_name + n, ".fid");
             if (!hint && strcmp(entry->d_name + n, ".idx")) continue;
-            int i = 0;
-            while (i < count && (hint ? slots[i].legacy_id : slots[i].id) != id) i++;
-            if (i == count) {
+            if (!bsearch(&id,hint?legacy:ids,count,sizeof(id),compare_id)) {
                 char path[96];
                 if (hint) hint_path(path, id);
                 else index_path(path, id);
@@ -332,11 +341,10 @@ int reader_index_cleanup(const reader_book_slot_t *slots, int count) {
         while ((entry = readdir(dir))) {
             const char *name = entry->d_name;
             if (strspn(name,"0123456789abcdefABCDEF") != 8 ||
-                (strcmp(name+8,".txt") && strcmp(name+8,".txt.toc"))) continue;
+                (strcmp(name+8,".txt") && strcmp(name+8,".txt.toc") &&
+                 !(name[8]=='.' && name[9]=='u' && name[10]>='1' && name[10]<='4' && !name[11]))) continue;
             uint32_t id = (uint32_t)strtoul(name,NULL,16);
-            int i = 0;
-            while (i < count && slots[i].id != id) i++;
-            if (i == count) {
+            if (!bsearch(&id,ids,count,sizeof(id),compare_id)) {
                 char path[96];
                 snprintf(path,sizeof(path),"%s/%.16s",root,name);
                 if (unlink(path)) rc = -1;
@@ -344,6 +352,7 @@ int reader_index_cleanup(const reader_book_slot_t *slots, int count) {
         }
         closedir(dir);
     } else if (errno != ENOENT) rc = -1;
+    free(ids);
     storage_io_unlock();
     return rc;
 }

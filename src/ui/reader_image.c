@@ -24,17 +24,17 @@ typedef struct {
     int w, h, x, y, width, height;
 } image_t;
 
-static int fit(image_t *im, int w, int h, int top, int height) {
+static int fit(image_t *im, int w, int h, int left,int top,int width,int height) {
     if (w < 1 || h < 1 || w > 8192 || h > 8192 || w*h > 16000000) return 0;
     im->w = w;
     im->h = h;
-    im->width = GFX_WIDTH;
-    im->height = GFX_WIDTH*h/w;
+    im->width = width;
+    im->height = width*h/w;
     if (im->height > height) {
         im->height = height;
         im->width = height*w/h;
     }
-    im->x = (GFX_WIDTH - im->width)/2;
+    im->x = left+(width-im->width)/2;
     im->y = top + (height - im->height)/2;
     return im->width && im->height;
 }
@@ -69,7 +69,7 @@ static UINT draw_block(JDEC *jd, void *data, JRECT *r) {
 }
 #endif
 
-int reader_draw_jpeg(gfx_framebuffer_t *fb, const unsigned char *data, size_t n, int y, int h) {
+static int jpeg_box(gfx_framebuffer_t *fb,const unsigned char *data,size_t n,int x,int y,int width,int h) {
     if (!fb || !data || n < 4 || n > 2097152 || y < 0 || h <= 0 || y > GFX_HEIGHT-h) return 0;
     int ok = 0;
 #ifdef ESP_PLATFORM
@@ -77,7 +77,7 @@ int reader_draw_jpeg(gfx_framebuffer_t *fb, const unsigned char *data, size_t n,
     JDEC decoder;
     void *pool = malloc(4096);
     if (pool && jd_prepare(&decoder, get_bytes, pool, 4096, &im) == JDR_OK &&
-        fit(&im, decoder.width, decoder.height, y, h))
+        fit(&im, decoder.width, decoder.height,x,y,width,h))
         ok = jd_decomp(&decoder, draw_block, 0) == JDR_OK;
     free(pool);
 #elif defined(USE_TURBOJPEG)
@@ -85,7 +85,7 @@ int reader_draw_jpeg(gfx_framebuffer_t *fb, const unsigned char *data, size_t n,
     tjhandle jpeg = tjInitDecompress();
     int w, height, sub, cs;
     if (jpeg && !tjDecompressHeader3(jpeg, data, n, &w, &height, &sub, &cs) &&
-        fit(&im, w, height, y, h)) {
+        fit(&im, w,height,x,y,width,h)) {
         unsigned char *gray = malloc((size_t)w*height);
         if (gray && !tjDecompress2(jpeg, data, n, gray, w, 0, height, TJPF_GRAY, 0)) {
             for (int i = 0; i < height; ++i)
@@ -96,8 +96,47 @@ int reader_draw_jpeg(gfx_framebuffer_t *fb, const unsigned char *data, size_t n,
     }
     if (jpeg) tjDestroy(jpeg);
 #endif
-    if (!ok) gfx_fill_rect(fb, 0, y, GFX_WIDTH, h, GFX_WHITE);
+    if (!ok) gfx_fill_rect(fb,x,y,width,h,GFX_WHITE);
     return ok;
+}
+
+int reader_draw_jpeg(gfx_framebuffer_t *fb,const unsigned char *data,size_t n,int y,int h) {
+    return jpeg_box(fb,data,n,0,y,GFX_WIDTH,h);
+}
+
+/* Cache a screen of monochrome thumbnails. A failed JPEG falls back to the
+ * document cover and is not decoded again on every cursor move. */
+int reader_thumbnail(gfx_framebuffer_t *fb,int book,int x,int y) {
+    enum { W=112,H=144 };
+    typedef struct { uint32_t id; int valid; unsigned char bits[H][W/8]; } thumb_t;
+    static thumb_t *cache;
+    static unsigned next;
+    uint32_t id=reader_library_book_id(book);
+    const reader_book_t *info=reader_library_book(book);
+    if (!info || strcmp(info->file_type,"EPUB")) return 0;
+    if (!cache) cache=calloc(APP_BOOK_COUNT,sizeof(*cache));
+    if (!cache) return 0;
+    for (int i=0;i<APP_BOOK_COUNT;i++) {
+        thumb_t *t=cache+i;
+        if (t->id!=id) continue;
+        if (t->valid) for (int j=0;j<H;j++) for (int k=0;k<W;k++)
+            gfx_set_pixel(fb,x+k,y+j,t->bits[j][k/8]&(1u<<(k%8))?GFX_BLACK:GFX_WHITE);
+        return t->valid;
+    }
+    thumb_t *t=cache+(next++%APP_BOOK_COUNT);
+    memset(t,0,sizeof(*t));
+    t->id=id;
+    unsigned char *data=NULL;
+    size_t n=0;
+    storage_io_lock(STORAGE_IO_FOREGROUND);
+    epub_images(reader_library_book_path(book),0,&data,&n);
+    storage_io_unlock();
+    gfx_fill_rect(fb,x,y,W,H,GFX_WHITE);
+    t->valid=jpeg_box(fb,data,n,x,y,W,H);
+    free(data);
+    if (t->valid) for (int j=0;j<H;j++) for (int k=0;k<W;k++)
+        if (gfx_get_pixel(fb,x+k,y+j)==GFX_BLACK) t->bits[j][k/8]|=1u<<(k%8);
+    return t->valid;
 }
 
 int reader_draw_image(gfx_framebuffer_t *fb, int book, int index, int y, int h) {

@@ -21,6 +21,7 @@ typedef struct {
 
 /* JPEG resources in manifest order, with a declared cover first.
  * Pass NULL for data to count entries without decompressing images. */
+void epub_read_metadata(const char *path, epub_metadata_t *metadata);
 int epub_images(const char *path, int index, unsigned char **data, size_t *length);
 int epub_extract_text(const char *epub_path, const char *text_path,
                       epub_metadata_t *metadata);

@@ -1,3 +1,4 @@
+#include "platform/esp_maintenance.h"
 #include "platform/reader_info.h"
 #include "platform/esp_weather.h"
 #include "esp_system.h"
@@ -99,6 +100,12 @@ void app_main(void) {
     storage_io_init();
     sd_mounted = esp_sd_init(&sd) == 0;
     if (sd_mounted) {
+        if (maintenance_recover()) {
+            ESP_LOGE(TAG,"reader backup recovery incomplete; SD writes disabled");
+            sd_mounted=0;
+        }
+    }
+    if (sd_mounted) {
         file_commit_recover_directory(ESP_SD_BOOK_DIRECTORY);
         file_commit_recover_directory(ESP_SD_FONT_DIRECTORY);
         int font_count = font_manager_load_dir(ESP_SD_FONT_DIRECTORY);
@@ -155,9 +162,6 @@ void app_main(void) {
         ESP_LOGW(TAG, "reader page prefetch task unavailable");
     }
 
-    if (sd_mounted && esp_config_backup_save_platform() != 0) {
-        ESP_LOGW(TAG, "failed to refresh platform configuration backup on SD");
-    }
     esp_upgrade_power(app.battery_valid,app.battery_percent);
     last_activity_us = esp_timer_get_time();
 
@@ -170,6 +174,11 @@ void app_main(void) {
     esp_upgrade_confirm(first_frame_ok && display.hardware_ready && input.event_queue && input.scan_task_started);
     esp_services_start(&app, sd_mounted);
     while (1) {
+        maintenance_poll(&app);
+        if (esp_web_admin_refresh_password() && app.page==APP_PAGE_WIFI_SETUP) {
+            ui_render_page(fb,&app,&font);
+            esp_display_present(&display,fb);
+        }
         if (!app.reader_library_loading && !esp_upgrade_busy() && esp_web_admin_reboot_due()) {
             reading_stats_tick(time(NULL),0,0,0);
             if (!esp_store_save_now(&app) && !reading_stats_save()) esp_restart();
@@ -192,8 +201,8 @@ void app_main(void) {
             pagination_snapshot.phase == ESP_ASYNC_IDLE &&
             (app.page == APP_PAGE_HOME || app.page == APP_PAGE_BOOKSHELF ||
              app.page == APP_PAGE_WIFI_SETUP || app.page == APP_PAGE_SETTINGS || app.page == APP_PAGE_ABOUT) &&
-            (esp_web_admin_take_books_changed() || app.reindex_requested)) {
-            app.reindex_requested = 0;
+            (app.reindex_requested || esp_web_admin_take_books_changed())) {
+            if (!app.reindex_requested) reader_library_changed();
             ESP_LOGI(TAG, "web book change detected; refreshing bookshelf");
             esp_store_begin_reindex(&app);
             if (esp_reader_index(&app) != 0 && reader_library_book_count() > 0) {
@@ -211,6 +220,7 @@ void app_main(void) {
             }
         }
         if (library_snapshot.phase == ESP_ASYNC_FAILED) {
+            if (app.reader_library_loading) esp_store_cancel_reindex();
             if (app.reader_library_loading && app.page == APP_PAGE_ABOUT && app.storage_view) {
                 app.reader_library_loading = 0;
                 app.storage_status = -1;
@@ -223,6 +233,7 @@ void app_main(void) {
             esp_async_library_mark_ready();
             log_memory("library ready");
             app.reader_library_loading = 0;
+            if (app.storage_view) app.storage_status=1;
             app.storage_revision++;
             app.reader_library_progress = 100;
             esp_store_finish_reindex(&app);
@@ -245,7 +256,8 @@ void app_main(void) {
         if (library_snapshot.phase == ESP_ASYNC_RUNNING &&
             app.reader_library_progress != library_snapshot.progress) {
             app.reader_library_progress = library_snapshot.progress;
-            if (app.page == APP_PAGE_BOOKSHELF) {
+            if (app.page == APP_PAGE_BOOKSHELF ||
+                (app.page==APP_PAGE_ABOUT && app.storage_view && library_snapshot.progress%20==0)) {
                 ui_render_page(fb, &app, &font);
                 if (esp_display_present_partial(&display, fb, 0, 32,
                                                 GFX_WIDTH, GFX_HEIGHT - 32) != 0) {
@@ -428,6 +440,7 @@ void app_main(void) {
                              turn_count, (long long)(elapsed / 1000),
                              (long long)(turn_total_us / turn_count / 1000),
                              (long long)(turn_max_us / 1000));
+                    esp_web_admin_turn(elapsed);
                     if (turn_count == 1 || turn_count % 20 == 0) log_memory("page turn");
                 }
             } else {

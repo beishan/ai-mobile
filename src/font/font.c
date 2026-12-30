@@ -275,11 +275,21 @@ void font_draw_ellipsis(const font_face_t *font, gfx_framebuffer_t *fb, int x, i
 }
 
 /* UI task only. The keyword is borrowed for the duration of one reader draw. */
+static const unsigned char *mark_base,*mark_bits;
+void font_marks(const char *text,const unsigned char *marked) {
+    mark_base=(const unsigned char *)text;
+    mark_bits=marked;
+}
+
 static const char *highlight;
 void font_highlight(const char *keyword) { highlight = keyword && *keyword ? keyword : NULL; }
 
 static void underline(gfx_framebuffer_t *fb, const unsigned char *before, size_t *left,
                       size_t consumed, int x, int bottom, int width) {
+    if (mark_base) {
+        size_t pos=(size_t)(before-mark_base);
+        if (mark_bits[pos/8]&(1u<<(pos%8))) gfx_fill_rect(fb,x,bottom,width,1,GFX_BLACK);
+    }
     if (!highlight) return;
     size_t n = strlen(highlight);
     if (!strncmp((const char *)before,highlight,n)) *left = n;

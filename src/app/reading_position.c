@@ -1,3 +1,4 @@
+#include "app/text_codec.h"
 #include "app/notes.h"
 #include "app/reading_stats.h"
 #include "app/reading_position.h"
@@ -18,6 +19,7 @@ void reading_history_init(const char *directory) {
     shelf_init(directory);
     reading_stats_init(directory);
     notes_init(directory);
+    codec_init(directory);
     search_history_init(directory);
 }
 

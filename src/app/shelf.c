@@ -21,6 +21,20 @@ typedef struct {
 
 static shelf_item_t *items;
 static int *order;
+static int by_id(const void *a,const void *b) {
+    uint32_t x=items[*(const int *)a].id,y=items[*(const int *)b].id;
+    return (x>y)-(x<y);
+}
+static int find_id(uint32_t id) {
+    int lo=0,hi=reader_library_shelf_count();
+    while (lo<hi) {
+        int mid=lo+(hi-lo)/2;
+        if (items[order[mid]].id==id) return order[mid];
+        if (items[order[mid]].id<id) lo=mid+1;
+        else hi=mid;
+    }
+    return -1;
+}
 static int size, visible, sort_mode, auto_resume;
 static uint32_t sequence, imported;
 static const char *directory;
@@ -48,6 +62,11 @@ static int persist(void) {
         if (ok) result = file_commit_finish(&tx);
         else file_commit_abort(&tx);
     }
+    if (!result) {
+        char log[272];
+        snprintf(log,sizeof(log),"%s/shelf.log",directory);
+        (void)remove(log);
+    }
     storage_io_unlock();
     return result;
 }
@@ -68,6 +87,7 @@ int shelf_latest(void) {
     return latest;
 }
 int shelf_favorite(int book) { return valid(book) && items[book].favorite; }
+int shelf_started(int book) { return valid(book) && items[book].sequence; }
 int shelf_percent(int book) { return valid(book) ? items[book].percent : 0; }
 int64_t shelf_last_time(int book) { return valid(book) ? items[book].last : 0; }
 int shelf_auto_resume(void) { return auto_resume; }
@@ -111,6 +131,7 @@ void shelf_reload(void) {
         order[i] = i;
     }
     if (!directory) return;
+    qsort(order,size,sizeof(*order),by_id);
     storage_io_lock(STORAGE_IO_BACKGROUND);
     (void)file_commit_recover(path);
     FILE *file = fopen(path, "rb");
@@ -120,26 +141,60 @@ void shelf_reload(void) {
             while (fscanf(file, "%" SCNx32 " %" SCNu32 " %" SCNu32 " %" SCNd64 " %d %d",
                           &m.id, &m.sequence, &m.imported, &m.last, &m.favorite, &m.percent) == 6) {
                 if (m.percent < 0 || m.percent > 100) continue;
-                for (int i = 0; i < size; i++) {
-                    if (items[i].id != m.id) continue;
+                int i=find_id(m.id);
+                if (i>=0) {
                     items[i] = m;
                     if (m.sequence > sequence) sequence = m.sequence;
                     if (m.imported > imported) imported = m.imported;
-                    break;
                 }
             }
         }
         fclose(file);
     }
     storage_io_unlock();
+    char log[272];
+    snprintf(log,sizeof(log),"%s/shelf.log",directory);
+    storage_io_lock(STORAGE_IO_BACKGROUND);
+    FILE *delta=fopen(log,"rb");
+    if (delta) {
+        shelf_item_t m;
+        while (fread(&m,sizeof(m),1,delta)==1) {
+            int i=find_id(m.id);
+            if (i<0 || m.percent<0 || m.percent>100 || m.sequence==UINT32_MAX) continue;
+            items[i]=m;
+            if (sequence<m.sequence) sequence=m.sequence;
+        }
+        fclose(delta);
+    }
+    storage_io_unlock();
     int added = 0;
     for (int i = 0; i < size; i++) {
+        order[i]=i;
         if (!items[i].imported) {
             items[i].imported = imported + 1;
             added = 1;
         }
     }
     if (added) (void)persist();
+}
+
+const char *shelf_folder(int book) {
+    static char folder[256];
+    const char *base=reader_library_relative_path(book);
+    const char *last=strrchr(base,'/');
+    if (last && last>base && last-base<256)
+        snprintf(folder,sizeof(folder),"%.*s",(int)(last-base),base);
+    else folder[0]=0;
+    return folder;
+}
+
+static void next_folder(app_state_t *a) {
+    char next[256]="";
+    for (int i=0;i<size;i++) {
+        const char *p=shelf_folder(i);
+        if (strcmp(p,a->shelf_folder)>0 && (!*next || strcmp(p,next)<0)) strcpy(next,p);
+    }
+    strcpy(a->shelf_folder,next);
 }
 
 static int matches(int i, int filter) {
@@ -160,7 +215,8 @@ void shelf_rebuild(app_state_t *app, int selected_book) {
     if (size != reader_library_shelf_count()) return;
     visible = 0;
     for (int i = 0; i < size; i++)
-        if (matches(i, app->shelf_filter)) order[visible++] = i;
+        if (matches(i,app->shelf_filter) && (!*app->shelf_folder ||
+            !strcmp(app->shelf_folder,shelf_folder(i)))) order[visible++]=i;
     sort_mode = app->shelf_filter == SHELF_RECENT ? SORT_RECENT : app->shelf_sort;
     if (visible > 1 && sort_mode != SORT_NAME) qsort(order, visible, sizeof(*order), compare);
     if (app->shelf_filter == SHELF_RECENT && visible > 10) visible = 10;
@@ -172,7 +228,16 @@ void shelf_rebuild(app_state_t *app, int selected_book) {
 int shelf_change(app_state_t *app) {
     int book = shelf_book(app->bookshelf_selection);
     int row = app->shelf_menu_row;
-    if (row == 0 && !valid(book)) return -1;
+    if ((row==0 || row==4 || row==6) && !valid(book)) return -1;
+    if (row==5) next_folder(app);
+    if (row==6) {
+        shelf_item_t *m=items+book;
+        shelf_item_t old=*m;
+        if (m->percent==100) { m->sequence=0; m->percent=0; }
+        else if (!m->sequence) { m->sequence=++sequence; m->percent=0; }
+        else m->percent=100;
+        if (persist()) { *m=old; return -1; }
+    }
     if (row == 0) items[book].favorite ^= 1;
     if (row == 1) app->shelf_sort = (app->shelf_sort + 1) % SHELF_SORTS;
     if (row == 2) app->shelf_filter = (app->shelf_filter + 1) % SHELF_FILTERS;
@@ -182,7 +247,7 @@ int shelf_change(app_state_t *app) {
         else auto_resume ^= 1;
         return -1;
     }
-    shelf_rebuild(app, row == 0 ? book : -1);
+    shelf_rebuild(app, row == 0 || row==6 ? book : -1);
     app->shelf_revision++;
     return 0;
 }
@@ -196,6 +261,23 @@ void shelf_restore_active(const app_state_t *app) {
         items[i].percent = (int)(((int64_t)app->reader_page + 1) * 100 / pages);
 }
 
+static void record_delta(int i) {
+    if (!directory) return;
+    char log[272];
+    snprintf(log,sizeof(log),"%s/shelf.log",directory);
+    storage_io_lock(STORAGE_IO_FOREGROUND);
+    FILE *file=fopen(log,"ab");
+    int ok=0;
+    if (file) {
+        ok=!fseek(file,0,SEEK_END) && ftell(file)>=0 &&
+            ftell(file)%(long)sizeof(*items)==0 && ftell(file)<262144 &&
+            fwrite(items+i,sizeof(*items),1,file)==1;
+        if (fclose(file)) ok=0;
+    }
+    storage_io_unlock();
+    if (!ok) (void)persist();
+}
+
 void shelf_record(const app_state_t *app, int opening) {
     int i = app->current_book;
     if (!valid(i)) return;
@@ -203,5 +285,5 @@ void shelf_record(const app_state_t *app, int opening) {
     if (opening) items[i].sequence = ++sequence;
     time_t now = time(NULL);
     if (now > 1577836800) items[i].last = now;
-    (void)persist();
+    record_delta(i);
 }

@@ -1,3 +1,5 @@
+#include "platform/esp_maintenance.h"
+#include "platform/esp_async_runtime.h"
 #include "platform/reader_info.h"
 #include "app/notes.h"
 #include "esp_random.h"
@@ -13,6 +15,9 @@
 #include "platform/esp_web_admin.h"
 
 #include <ctype.h>
+#include <errno.h>
+#include <stdatomic.h>
+#include "app/text_codec.h"
 #include <dirent.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -53,19 +58,38 @@ static const char *TAG = "web_admin";
 static httpd_handle_t admin_server;
 static int admin_sd_mounted;
 static int admin_provisioning;
-static int admin_books_changed;
-static int64_t refresh_after, wifi_reboot_after;
 static portMUX_TYPE admin_change_lock = portMUX_INITIALIZER_UNLOCKED;
+static int admin_books_changed;
+static atomic_int rotate_password;
+static unsigned turns,last_ms,peak_ms;
+static uint64_t total_ms;
+void esp_web_admin_turn(int64_t elapsed) {
+    portENTER_CRITICAL(&admin_change_lock);
+    turns++;
+    last_ms=(unsigned)(elapsed/1000);
+    total_ms+=last_ms;
+    if (last_ms>peak_ms) peak_ms=last_ms;
+    portEXIT_CRITICAL(&admin_change_lock);
+}
+static int64_t refresh_after, wifi_reboot_after;
+
 
 /* The HTTP task never follows live reader pointers while a library is reloaded. */
 typedef struct {
-    char name[256];
+    char *name,*title,*author;
+    uint32_t id;
     int percent, favorite;
 } web_book_t;
 
 static web_book_t *published;
 static int published_count, transfer_active, can_search;
 static char search_text[65];
+
+static const char *relative_name(int i) {
+    const char *p=reader_library_book_path(i);
+    return !strncmp(p,BOOK_DIRECTORY "/",sizeof(BOOK_DIRECTORY)) ?
+        p+sizeof(BOOK_DIRECTORY):reader_path_basename(p);
+}
 
 static int compare_book(const void *left, const void *right) {
     const web_book_t *a = left, *b = right;
@@ -83,14 +107,24 @@ void esp_web_admin_publish(const app_state_t *a, int rebuild) {
         web_book_t *next = heap_caps_calloc(count, sizeof(*next), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
         if (next) {
             for (int i = 0; i < count; ++i) {
-                snprintf(next[i].name, sizeof(next[i].name), "%s",
-                         reader_path_basename(reader_library_book_path(i)));
+                const reader_book_t *b=reader_library_book(i);
+                const char *name=relative_name(i);
+                size_t n=strlen(name)+1,t=strlen(b->title)+1;
+                next[i].name=heap_caps_malloc(n+t+strlen(b->author)+1,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
+                if (!next[i].name) { count=i; break; }
+                strcpy(next[i].name,name);
+                next[i].title=next[i].name+n;
+                next[i].author=next[i].title+t;
+                strcpy(next[i].title,b->title);
+                strcpy(next[i].author,b->author);
+                next[i].id=reader_library_book_id(i);
                 next[i].percent = shelf_percent(i);
                 next[i].favorite = shelf_favorite(i);
             }
             qsort(next, count, sizeof(*next), compare_book);
         }
         storage_io_lock(STORAGE_IO_BACKGROUND);
+        for (int i=0;i<published_count;i++) free(published[i].name);
         free(published);
         published = next;
         published_count = next ? count : 0;
@@ -102,7 +136,7 @@ void esp_web_admin_publish(const app_state_t *a, int rebuild) {
     if (complete && pages && !a->reader_resume_pending) {
         storage_io_lock(STORAGE_IO_BACKGROUND);
         if (book >= 0 && book < count && published_count && a->reading.id == reader_library_book_id(book)) {
-            const char *name = reader_path_basename(reader_library_book_path(book));
+            const char *name = relative_name(book);
             web_book_t *row = bsearch(name, published, published_count, sizeof(*published), compare_name);
             if (row) row->percent = (int)((a->reader_page + 1LL) * 100 / pages);
         }
@@ -129,7 +163,7 @@ int esp_web_admin_busy(void) {
     portENTER_CRITICAL(&admin_change_lock);
     int active = transfer_active;
     portEXIT_CRITICAL(&admin_change_lock);
-    return active || esp_upgrade_busy();
+    return active || esp_upgrade_busy() || maintenance_busy();
 }
 
 static void set_json(httpd_req_t *req) {
@@ -231,7 +265,8 @@ static int safe_filename(const char *name, const char *extension) {
 
 static int filename_matches_type(const char *type, const char *name) {
     if (strcmp(type, "books") == 0) {
-        return safe_filename(name, ".txt") || safe_filename(name, ".epub");
+        return book_relative_path(name,0) &&
+               (safe_filename(name, ".txt") || safe_filename(name, ".epub"));
     }
     if (!strcmp(type, "screen")) return !strcmp(name, "sleep.jpg");
     if (strcmp(type, "fonts") == 0) return safe_filename(name, ".bin");
@@ -350,9 +385,6 @@ static esp_err_t wifi_save_handler(httpd_req_t *req) {
     if (esp_time_sync_save_credentials(ssid, password) != 0) {
         return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "save failed");
     }
-    if (admin_sd_mounted && esp_config_backup_save_platform() != 0) {
-        ESP_LOGW(TAG, "failed to back up Wi-Fi settings to SD");
-    }
     set_json(req);
     httpd_resp_sendstr(req, "{\"ok\":true,\"restarting\":true}");
     ESP_LOGI(TAG, "Wi-Fi settings saved from web admin; restarting");
@@ -385,9 +417,6 @@ static esp_err_t weather_save_handler(httpd_req_t *req) {
     if (result != ESP_OK) {
         return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "save failed");
     }
-    if (admin_sd_mounted && esp_config_backup_save_platform() != 0) {
-        ESP_LOGW(TAG, "failed to back up weather settings to SD");
-    }
     if (esp_time_sync_wifi_connected() && esp_weather_request_update() != 0) {
         ESP_LOGW(TAG, "weather update is already running or could not be started");
     }
@@ -398,7 +427,7 @@ static esp_err_t weather_save_handler(httpd_req_t *req) {
 static int request_file_parameters(httpd_req_t *req, char *type, size_t type_size,
                                    char *name, size_t name_size,
                                    const char **directory) {
-    char query[512];
+    char query[1536];
     if (httpd_req_get_url_query_str(req, query, sizeof(query)) != ESP_OK ||
         httpd_query_key_value(query, "type", type, type_size) != ESP_OK) return -1;
     *directory = directory_for_type(type);
@@ -406,7 +435,7 @@ static int request_file_parameters(httpd_req_t *req, char *type, size_t type_siz
     if (name != NULL) {
         if (httpd_query_key_value(query, "name", name, name_size) != ESP_OK) return -1;
         url_decode(name);
-        if (!filename_matches_type(type, name)) return -1;
+        if (!strcmp(type,"books") ? !book_relative_path(name,0) : !filename_matches_type(type,name)) return -1;
     }
     return 0;
 }
@@ -422,6 +451,30 @@ static esp_err_t files_list_handler(httpd_req_t *req) {
     }
     set_json(req);
     httpd_resp_send_chunk(req, "[", 1);
+    if (!strcmp(type,"books")) {
+        int emitted=0;
+        for (int i=0;;i++) {
+            char name[984],title[328],author[136],line[1680];
+            storage_io_lock(STORAGE_IO_BACKGROUND);
+            if (i>=published_count) { storage_io_unlock(); break; }
+            web_book_t row=published[i];
+            json_escape(row.name,name,sizeof(name));
+            json_escape(row.title,title,sizeof(title));
+            json_escape(row.author,author,sizeof(author));
+            char path[544];
+            struct stat st;
+            int found=snprintf(path,sizeof(path),BOOK_DIRECTORY "/%s",row.name)<(int)sizeof(path) &&
+                !stat(path,&st);
+            storage_io_unlock();
+            if (!found) continue;
+            snprintf(line,sizeof(line),"%s{\"name\":\"%s\",\"title\":\"%s\",\"author\":\"%s\","
+                "\"book\":\"%08x\",\"size\":%lu,\"percent\":%d,\"favorite\":%d}",
+                emitted++?",":"",name,title,author,(unsigned)row.id,(unsigned long)st.st_size,row.percent,row.favorite);
+            if (httpd_resp_sendstr_chunk(req,line)!=ESP_OK) return ESP_FAIL;
+        }
+        if (httpd_resp_sendstr_chunk(req,"]")!=ESP_OK) return ESP_FAIL;
+        return httpd_resp_send_chunk(req,NULL,0);
+    }
     storage_io_lock(STORAGE_IO_FOREGROUND);
     dir = admin_sd_mounted ? opendir(directory) : NULL;
     int first = 1;
@@ -517,7 +570,7 @@ static esp_err_t upload_file(httpd_req_t *req) {
         int rc = resume_upload(path,range,&stream,remaining,available,&reply);
         if (rc) return httpd_resp_send_err(req,HTTPD_400_BAD_REQUEST,
             rc == -2 ? "SD space insufficient" : rc == -3 ? "CRC mismatch" : "upload interrupted or offset changed");
-        if (reply.published) {
+        if (reply.published && remaining>0) {
             storage_io_lock(STORAGE_IO_BACKGROUND);
             reader_forget_fingerprint(path, total);
             invalidate_book_cache();
@@ -579,8 +632,8 @@ static esp_err_t file_upload_handler(httpd_req_t *req) {
 
 static esp_err_t file_delete_handler(httpd_req_t *req) {
     char type[16];
-    char name[256];
-    char path[512];
+    char name[490];
+    char path[544];
     const char *directory;
     if (!admin_sd_mounted || request_file_parameters(req, type, sizeof(type), name, sizeof(name),
                                                      &directory) != 0) {
@@ -593,6 +646,7 @@ static esp_err_t file_delete_handler(httpd_req_t *req) {
         return httpd_resp_send_err(req, HTTPD_404_NOT_FOUND, "file not found");
     }
     if (strcmp(type, "books") == 0) {
+        (void)upload_discard(path);
         invalidate_book_cache();
         mark_books_changed(0);
     }
@@ -651,10 +705,25 @@ static void random_hex(char *dest, int digits) {
 
 const char *esp_web_admin_password(void) { return password; }
 
+int esp_web_admin_refresh_password(void) {
+    if (rotate_password!=1) return 0;
+    random_hex(password,16);
+    rotate_password=0;
+    return 1;
+}
+
+static esp_err_t logout_handler(httpd_req_t *req) {
+    session[0]=0;
+    expires=0;
+    if (!strcmp(req->uri,"/api/rotate")) rotate_password=1;
+    set_json(req);
+    return httpd_resp_sendstr(req,"{}");
+}
+
 static esp_err_t login_handler(httpd_req_t *req) {
     char supplied[18];
     int64_t now = esp_timer_get_time();
-    if (now < next_login || req->content_len != 16 ||
+    if (rotate_password || now < next_login || req->content_len != 16 ||
         read_request_body(req, supplied, sizeof(supplied)) != 16 || !password[0] ||
         memcmp(supplied,password,16)) {
         if (now >= next_login && ++login_failures >= 5) {
@@ -694,37 +763,45 @@ static esp_err_t diagnostics_handler(httpd_req_t *req) {
 
 static esp_err_t notes_handler(httpd_req_t *req) {
     if (!admin_sd_mounted) return httpd_resp_send_err(req,HTTPD_500_INTERNAL_SERVER_ERROR,"SD unavailable");
-    if (req->method == HTTP_POST) {
-        char body[920], text[780], index[16], book[16], extra;
-        int row;
-        unsigned id;
+    if (req->method==HTTP_POST) {
+        char body[1300],text[780],tags[200],index[16],book[16],extra,star[4],del[4];
+        unsigned row,id;
         if (read_request_body(req,body,sizeof(body))<0 ||
-            form_value(body,"index",index,sizeof(index)) || form_value(body,"book",book,sizeof(book)) ||
-            form_value(body,"text",text,sizeof(text)) || sscanf(index,"%7d%c",&row,&extra)!=1 ||
-            sscanf(book,"%8x%c",&id,&extra)!=1 || notes_edit(row,id,text))
+            form_value(body,"id",index,sizeof(index)) || form_value(body,"book",book,sizeof(book)) ||
+            form_value(body,"text",text,sizeof(text)) || form_value(body,"tags",tags,sizeof(tags)) ||
+            form_value(body,"star",star,sizeof(star)) || form_value(body,"del",del,sizeof(del)) ||
+            sscanf(index,"%7u%c",&row,&extra)!=1 || sscanf(book,"%8x%c",&id,&extra)!=1 ||
+            notes_update(row,id,text,tags,!strcmp(star,"1"),!strcmp(del,"1")))
             return httpd_resp_send_err(req,HTTPD_400_BAD_REQUEST,"note update failed");
         set_json(req);
         return httpd_resp_sendstr(req,"{}");
     }
+    char q[96],offset[16]={0};
+    if (httpd_req_get_url_query_str(req,q,sizeof(q))==ESP_OK)
+        (void)httpd_query_key_value(q,"start",offset,sizeof(offset));
+    long from=strtol(offset,NULL,10);
+    if (from<0 || from>65536) return httpd_resp_send_err(req,HTTPD_400_BAD_REQUEST,"bad offset");
     set_json(req);
     if (httpd_resp_sendstr_chunk(req,"[")!=ESP_OK) return ESP_FAIL;
     int start=0;
     note_t records[4];
-    for (;;) {
-        int count=notes_batch(start,records,4);
+    while (start<32) {
+        int count=notes_batch(from+start,records,4);
         if (count<0) return ESP_FAIL;
         for (int i=0;i<count;i++) {
             note_t *n=&records[i];
-            char title[196], chapter[196], excerpt[392], comment[520], line[1536];
+            char title[196],chapter[196],excerpt[392],comment[520],tags[132],line[1792];
             json_escape(n->title,title,sizeof(title));
             json_escape(n->chapter,chapter,sizeof(chapter));
             json_escape(n->excerpt,excerpt,sizeof(excerpt));
             json_escape(n->comment,comment,sizeof(comment));
+            json_escape(n->tags,tags,sizeof(tags));
             snprintf(line,sizeof(line),
                 "%s{\"book\":\"%08x\",\"page\":%u,\"offset\":%u,\"time\":%u,"
-                "\"title\":\"%s\",\"chapter\":\"%s\",\"excerpt\":\"%s\",\"text\":\"%s\"}",
+                "\"title\":\"%s\",\"chapter\":\"%s\",\"excerpt\":\"%s\",\"text\":\"%s\","
+                "\"tags\":\"%s\",\"id\":%u,\"star\":%u}",
                 start+i?",":"",(unsigned)n->book,(unsigned)n->page,(unsigned)n->offset,
-                (unsigned)n->timestamp,title,chapter,excerpt,comment);
+                (unsigned)n->timestamp,title,chapter,excerpt,comment,tags,(unsigned)n->id,(unsigned)n->favorite);
             if (httpd_resp_sendstr_chunk(req,line)!=ESP_OK) return ESP_FAIL;
         }
         start+=count;
@@ -732,6 +809,119 @@ static esp_err_t notes_handler(httpd_req_t *req) {
     }
     if (httpd_resp_sendstr_chunk(req,"]")!=ESP_OK) return ESP_FAIL;
     return httpd_resp_send_chunk(req,NULL,0);
+}
+
+static esp_err_t maintenance_handler(httpd_req_t *req) {
+    if (!admin_sd_mounted) return httpd_resp_send_err(req,HTTPD_400_BAD_REQUEST,"SD unavailable");
+    portENTER_CRITICAL(&admin_change_lock);
+    transfer_active=1;
+    portEXIT_CRITICAL(&admin_change_lock);
+    esp_err_t rc=maintenance_http(req);
+    portENTER_CRITICAL(&admin_change_lock);
+    transfer_active=0;
+    portEXIT_CRITICAL(&admin_change_lock);
+    return rc;
+}
+
+static esp_err_t task_handler(httpd_req_t *req) {
+    esp_async_library_snapshot_t job=esp_async_library_snapshot();
+    esp_async_pagination_snapshot_t paging=esp_async_pagination_snapshot();
+    char line[768];
+    uint64_t capacity=0,available=0;
+    storage_io_lock(STORAGE_IO_BACKGROUND);
+    if (admin_sd_mounted) esp_vfs_fat_info(ESP_SD_MOUNT_POINT,&capacity,&available);
+    storage_io_unlock();
+    portENTER_CRITICAL(&admin_change_lock);
+    int waiting=admin_books_changed;
+    unsigned n=turns,last=last_ms,peak=peak_ms,avg=n?(unsigned)(total_ms/n):0;
+    portEXIT_CRITICAL(&admin_change_lock);
+    snprintf(line,sizeof(line),"{\"rebuilding\":%d,\"waiting\":%d,\"indexing\":%d,\"progress\":%d,\"pagination\":%d,"
+        "\"total\":%llu,\"free\":%llu,\"turns\":%u,\"last\":%u,\"peak\":%u,\"mean\":%u,\"pending\":[",
+        reader_library_rebuilding(),waiting,job.phase==ESP_ASYNC_RUNNING,job.progress,paging.phase==ESP_ASYNC_RUNNING?reader_library_background_progress():-1,
+        (unsigned long long)capacity,(unsigned long long)available,n,last,peak,avg);
+    set_json(req);
+    if (httpd_resp_sendstr_chunk(req,line)!=ESP_OK) return ESP_FAIL;
+    storage_io_lock(STORAGE_IO_BACKGROUND);
+    DIR *dir=admin_sd_mounted?opendir(BOOK_DIRECTORY):NULL;
+    struct dirent *e;
+    int first=1;
+    esp_err_t rc=ESP_OK;
+    while (dir && (e=readdir(dir))) {
+        size_t len=strlen(e->d_name);
+        if (len<=7 || len>247 || strcmp(e->d_name+len-7,".resume")) continue;
+        char file[320],name[248],safe[500];
+        struct stat st;
+        memcpy(name,e->d_name,len-7);
+        name[len-7]=0;
+        if (!book_relative_path(name,0)) continue;
+        snprintf(file,sizeof(file),BOOK_DIRECTORY "/%s.resume",name);
+        if (stat(file,&st)) continue;
+        json_escape(name,safe,sizeof(safe));
+        snprintf(line,sizeof(line),"%s{\"name\":\"%s\",\"size\":%lu}",first?"":",",safe,(unsigned long)st.st_size);
+        first=0;
+        storage_io_unlock();
+        rc=httpd_resp_sendstr_chunk(req,line);
+        storage_io_lock(STORAGE_IO_BACKGROUND);
+        if (rc!=ESP_OK) break;
+    }
+    if (dir) closedir(dir);
+    storage_io_unlock();
+    if (rc!=ESP_OK || httpd_resp_sendstr_chunk(req,"]}")!=ESP_OK) return ESP_FAIL;
+    return httpd_resp_send_chunk(req,NULL,0);
+}
+
+static esp_err_t manage_handler(httpd_req_t *req) {
+    char body[3300],name[1450],target[1450],action[32],src[544],dst[544];
+    if (!admin_sd_mounted || read_request_body(req,body,sizeof(body))<0 ||
+        form_value(body,"op",action,sizeof(action)))
+        return httpd_resp_send_err(req,HTTPD_400_BAD_REQUEST,"invalid request");
+    set_json(req);
+    if (!strcmp(action,"cancel-index")) {
+        if (!reader_library_rebuilding()) return httpd_resp_send_err(req,HTTPD_400_BAD_REQUEST,"no active rebuild");
+        reader_library_cancel();
+        return httpd_resp_sendstr(req,"{}");
+    }
+    int create=!strcmp(action,"mkdir"),folder=create || !strcmp(action,"rmdir");
+    if (form_value(body,"name",name,sizeof(name)) || !book_relative_path(name,folder))
+        return httpd_resp_send_err(req,HTTPD_400_BAD_REQUEST,"invalid relative path");
+    snprintf(src,sizeof(src),BOOK_DIRECTORY "/%.480s",name);
+    if (!strcmp(action,"download")) return send_file(req,src);
+    int rc=-1,changed=0;
+    storage_io_lock(STORAGE_IO_BACKGROUND);
+    if (!strcmp(action,"discard")) rc=upload_discard(src);
+    else if (folder) rc=create?mkdir(src,0777):rmdir(src);
+    else if (!strcmp(action,"delete")) {
+        rc=unlink(src);
+        if (!rc) {
+            (void)upload_discard(src);
+            invalidate_book_cache();
+            changed=1;
+        }
+    }
+    else if (!strcmp(action,"move") && !form_value(body,"to",target,sizeof(target)) &&
+             book_relative_path(target,0) && reader_path_has_epub_extension(name)==reader_path_has_epub_extension(target)) {
+        snprintf(dst,sizeof(dst),BOOK_DIRECTORY "/%.480s",target);
+        struct stat st;
+        if (stat(dst,&st) && errno==ENOENT && !stat(src,&st) && S_ISREG(st.st_mode)) {
+            rc=rename(src,dst);
+            if (!rc) { reader_forget_fingerprint(dst,st.st_size); changed=1; }
+        }
+    } else if (!strcmp(action,"encoding") && reader_path_has_txt_extension(name) &&
+               !form_value(body,"to",target,sizeof(target)) && strlen(target)==1 &&
+               target[0]>='0' && target[0]<'0'+TEXT_MODES && published_count) {
+        web_book_t *row=bsearch(name,published,published_count,sizeof(*published),compare_name);
+        if (row && !(rc=codec_set(row->id,target[0]-'0'))) {
+            reader_book_slot_t slot={.id=row->id,.legacy_id=0};
+            struct stat st;
+            if (!stat(src,&st)) slot.legacy_id=reader_path_identity(src,st.st_size);
+            rc=reader_index_discard(&slot);
+            changed=1;
+        }
+    }
+    storage_io_unlock();
+    if (changed) mark_books_changed(0);
+    if (rc) return httpd_resp_send_err(req,HTTPD_400_BAD_REQUEST,"check destination, file or card");
+    return httpd_resp_sendstr(req,"{}");
 }
 
 static esp_err_t authorized_handler(httpd_req_t *req) {
@@ -742,7 +932,7 @@ static esp_err_t authorized_handler(httpd_req_t *req) {
         httpd_req_get_hdr_value_str(req,"X-Reader-Session",auth,sizeof(auth)) != ESP_OK ||
         strcmp(auth,session))
         return httpd_resp_send_err(req,HTTPD_401_UNAUTHORIZED,"login required");
-    if (admin_provisioning && strcmp(route->uri,"/api/wifi") && strcmp(route->uri,"/api/wifi/scan"))
+    if (admin_provisioning && strcmp(route->uri,"/api/logout") && strcmp(route->uri,"/api/wifi") && strcmp(route->uri,"/api/wifi/scan"))
         return httpd_resp_send_err(req,HTTPD_403_FORBIDDEN,"Wi-Fi setup only");
     expires = now + 900000000;
     return route->handler(req);
@@ -752,6 +942,11 @@ int esp_web_admin_start(int sd_mounted, int provisioning_mode) {
     httpd_config_t config = HTTPD_DEFAULT_CONFIG();
     static const httpd_uri_t routes[] = {
         {.uri = "/api/login", .method = HTTP_POST, .handler = login_handler},
+        {.uri = "/api/logout", .method = HTTP_POST, .handler = logout_handler},
+        {.uri = "/api/rotate", .method = HTTP_POST, .handler = logout_handler},
+        {.uri = "/api/maintenance", .method = HTTP_POST, .handler = maintenance_handler},
+        {.uri = "/api/tasks", .method = HTTP_GET, .handler = task_handler},
+        {.uri = "/api/manage", .method = HTTP_POST, .handler = manage_handler},
         {.uri = "/api/diagnostics", .method = HTTP_GET, .handler = diagnostics_handler},
         {.uri = "/api/notes", .method = HTTP_GET, .handler = notes_handler},
         {.uri = "/api/notes", .method = HTTP_POST, .handler = notes_handler},
@@ -779,8 +974,8 @@ int esp_web_admin_start(int sd_mounted, int provisioning_mode) {
     }
     random_hex(password,16);
     session[0] = 0;
-    config.stack_size = 16384;
-    config.max_uri_handlers = 20;
+    config.stack_size = 20480;
+    config.max_uri_handlers = 28;
     config.uri_match_fn = httpd_uri_match_wildcard;
     config.lru_purge_enable = true;
     if (httpd_start(&admin_server, &config) != ESP_OK) return -1;

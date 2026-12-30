@@ -708,7 +708,7 @@ cleanup:
     return result;
 }
 
-int epub_images(const char *path, int index, unsigned char **data, size_t *length) {
+static int epub_inspect(const char *path, int index, unsigned char **data, size_t *length, epub_metadata_t *metadata) {
     if (!path || index < 0 || (data && !length)) return 0;
     if (data) *data = NULL;
     zip_t zip = {0};
@@ -726,6 +726,11 @@ int epub_images(const char *path, int index, unsigned char **data, size_t *lengt
     normalize_zip_path(opf_path, sizeof(opf_path));
     opf = (char *)zip_read_entry(f, opf_path, &n);
     if (!opf) goto done;
+    if (metadata) {
+        (void)xml_element_text(opf, "<dc:title", metadata->title, sizeof(metadata->title));
+        (void)xml_element_text(opf, "<dc:creator", metadata->author, sizeof(metadata->author));
+        goto done;
+    }
     for (const char *p = opf; (p = strstr(p, "<meta ")) && (end = strchr(p, '>')); p = end+1) {
         char name[32];
         if (!xml_attribute(p, end, "name", name, sizeof(name)) && !strcmp(name, "cover"))
@@ -757,4 +762,12 @@ done:
     free(container);
     zip_close(f);
     return count;
+}
+
+int epub_images(const char *path, int index, unsigned char **data, size_t *length) {
+    return epub_inspect(path,index,data,length,NULL);
+}
+
+void epub_read_metadata(const char *path, epub_metadata_t *metadata) {
+    (void)epub_inspect(path,0,NULL,NULL,metadata);
 }

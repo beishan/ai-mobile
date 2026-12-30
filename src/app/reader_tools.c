@@ -14,7 +14,20 @@ static void select_excerpt(app_state_t *a, int delta) {
     if (!text) { a->excerpt[0] = 0; return; }
     char word[65];
     search_select_word(word,text,&a->word_start,1,delta);
-    const char *start = text+a->word_start, *end = start;
+    char nearby[sizeof(a->excerpt)+4];
+    size_t bytes=strlen(text+a->word_start);
+    if (bytes>sizeof(nearby)-1) bytes=sizeof(nearby)-1;
+    memcpy(nearby,text+a->word_start,bytes);
+    for (int page=a->reader_page+1;bytes<sizeof(nearby)-1 && page<reader_library_page_count(a->current_book);page++) {
+        const char *next=reader_library_page_text(a->current_book,page);
+        if (!next || !*next) break;
+        size_t more=strlen(next);
+        if (more>sizeof(nearby)-1-bytes) more=sizeof(nearby)-1-bytes;
+        memcpy(nearby+bytes,next,more);
+        bytes+=more;
+    }
+    nearby[bytes]=0;
+    const char *start=nearby,*end=start;
     for (int i=0; i<a->word_length && *end; i++) {
         const char *next = end+1;
         while (((unsigned char)*next & 0xc0)==0x80) next++;
@@ -26,7 +39,7 @@ static void select_excerpt(app_state_t *a, int delta) {
 }
 
 /* EPUB heading markers are stored in the text but hidden by the renderer. */
-static uint32_t excerpt_anchor(const app_state_t *a) {
+static uint32_t excerpt_anchor(const app_state_t *a,uint16_t *span) {
     int book = a->current_book;
     uint32_t offset = reader_library_anchor(book,a->reader_page);
     if (!offset) return 0;
@@ -40,6 +53,17 @@ static uint32_t excerpt_anchor(const app_state_t *a) {
         if (ch == EOF) { offset = 0; break; }
         if (!epub_heading_depth((unsigned char)ch) && i++ == a->word_start) break;
         offset++;
+    }
+    if (offset) {
+        size_t left=strlen(a->excerpt)-1;
+        unsigned bytes=1;
+        while (left && bytes<UINT16_MAX) {
+            int ch=fgetc(f);
+            if (ch==EOF) break;
+            if (ch!='\f' && !epub_heading_depth((unsigned char)ch)) left--;
+            bytes++;
+        }
+        if (!left) *span=bytes;
     }
     if (f) fclose(f);
     storage_io_unlock();
@@ -61,8 +85,9 @@ static int save_excerpt(const app_state_t *a) {
     const reader_book_t *book = reader_library_book(a->current_book);
     if (!book || !*a->excerpt) return -1;
     time_t now = time(NULL);
-    note_t n = {.book=reader_library_book_id(a->current_book),.offset=excerpt_anchor(a),
+    note_t n = {.book=reader_library_book_id(a->current_book),
                 .page=a->reader_page+1,.timestamp=now>1577836800 ? (uint32_t)now : 0};
+    n.offset=excerpt_anchor(a,&n.source_bytes);
     copy_label(n.title,sizeof(n.title),book->title);
     if (a->reading.chapter>=0)
         copy_label(n.chapter,sizeof(n.chapter),reader_library_chapter_title(a->current_book,a->reading.chapter));

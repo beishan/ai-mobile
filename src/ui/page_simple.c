@@ -102,6 +102,13 @@ void ui_render_about_page(gfx_framebuffer_t *fb, const app_state_t *app, const f
         font_draw_text_builtin(18,fb,32,640,title,GFX_BLACK);
         font_draw_text_builtin(16,fb,32,674,"电源键切换书籍   长按上下跳十本",GFX_BLACK);
     }
+    if (app->reader_library_loading) {
+        char msg[72];
+        snprintf(msg,sizeof(msg),"正在处理  %d%%    %s",app->reader_library_progress,
+                 reader_library_rebuilding()?"电源键取消重建":"");
+        font_draw_text_builtin(16,fb,32,726,msg,GFX_BLACK);
+        return;
+    }
     int status=app->storage_status;
     font_draw_text_builtin(16,fb,32,726,app->reader_library_loading || app->reindex_requested ||
         status==2 ? "正在处理" : status<0 ? "操作失败，请检查 SD 卡" :

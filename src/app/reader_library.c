@@ -1,3 +1,7 @@
+#if defined(__linux__) && !defined(_DEFAULT_SOURCE)
+#define _DEFAULT_SOURCE
+#endif
+#include "app/text_codec.h"
 #include "app/reader_library.h"
 #include "app/shelf.h"
 #include "app/reader_library_path.h"
@@ -27,7 +31,36 @@
 
 static reader_book_slot_t *slots;
 static int slot_capacity;
-static atomic_int loaded_count;
+static atomic_int loaded_count, library_size, rebuilding;
+typedef struct { uint32_t id; int book; } id_row_t;
+static id_row_t *lookup;
+static int lookup_size;
+
+static int compare_lookup(const void *left,const void *right) {
+    const id_row_t *a=left,*b=right;
+    if (a->id!=b->id) return a->id>b->id?1:-1;
+    return a->book-b->book;
+}
+
+/* Index both content and pre-migration path IDs. Temporary browser
+ * books outside the shelf are checked separately. Allocation failure falls
+ * back to a linear scan, without preventing reading or recovery. */
+int reader_library_find_id(uint32_t id) {
+    if (!id) return -1;
+    int lo=0,hi=lookup_size;
+    while (lo<hi) {
+        int mid=lo+(hi-lo)/2;
+        if (lookup[mid].id<id) lo=mid+1;
+        else hi=mid;
+    }
+    if (lo<lookup_size && lookup[lo].id==id) {
+        int book=lookup[lo].book;
+        if (book<loaded_count && (slots[book].id==id || slots[book].legacy_id==id)) return book;
+    }
+    for (int i=lookup_size?library_size:0;i<loaded_count;i++)
+        if (slots[i].id==id || slots[i].legacy_id==id) return i;
+    return -1;
+}
 static void fix_slot_info_pointers(reader_book_slot_t *slot);
 static char page_text[READER_PAGE_TEXT_MAX];
 static FILE *page_text_stream;
@@ -43,12 +76,18 @@ static unsigned int page_cache_clock;
 static void invalidate_page_cache(void);
 static reader_layout_t layout = {20, 0, 424, 690, 36, 1, 0, 0};
 static int cache_enabled, complete_scan;
+static size_t root_length;
+
+const char *reader_library_relative_path(int book) {
+    const char *path=reader_library_book_path(book);
+    if (!path) return "";
+    return book<library_size && strlen(path)>root_length ? path+root_length : path;
+}
 static atomic_int extraction_error;
 int reader_library_open_error(void) {
     int reason = atomic_exchange(&extraction_error,0);
     return reason == EPUB_MISSING_SECTION ? 3 : reason == EPUB_INVALID_SECTION ? 4 : 1;
 }
-static atomic_int library_size;
 static reader_library_progress_callback_t progress_callback;
 static void *progress_context;
 static reader_book_slot_t *background_result;
@@ -112,11 +151,19 @@ static int ensure_slots(int count) {
     return 0;
 }
 
+#ifdef READER_TEST_CACHE
+static int fail_growth;
+void reader_library_test_fail_growth(void) { fail_growth=1; }
+#endif
+
 static void *grow_table(void *data, int *capacity, int needed, size_t size) {
+#ifdef READER_TEST_CACHE
+    if (fail_growth) { fail_growth=0; return NULL; }
+#endif
     int n = *capacity ? *capacity : 8;
     while (n < needed) {
         if (n > INT_MAX / 2) return NULL;
-        n *= 2;
+        n += n < 4096 ? n : n/4;
     }
     if ((size_t)n > SIZE_MAX / size) return NULL;
 #ifdef ESP_PLATFORM
@@ -155,16 +202,20 @@ static void report_index_progress(reader_book_slot_t *slot, int percent) {
     progress_callback(book_index, percent, progress_context);
 }
 
-static int epub_content_path(uint32_t id, char *path, size_t path_size) {
+static const char *content_root(int create) {
 #ifdef ESP_PLATFORM
     const char *root = "/sdcard/.ai_epub_cache";
-    (void)mkdir(root, 0777);
+    if (create) (void)mkdir(root, 0777);
 #else
     const char *root = "out/.epub_cache";
-    (void)mkdir("out", 0777);
-    (void)mkdir(root, 0777);
+    if (create) (void)mkdir("out", 0777);
+    if (create) (void)mkdir(root, 0777);
 #endif
-    return snprintf(path, path_size, "%s/%08x.txt", root, (unsigned int)id) < (int)path_size
+    return root;
+}
+
+static int epub_content_path(uint32_t id, char *path, size_t path_size) {
+    return snprintf(path, path_size, "%s/%08x.txt", content_root(1), (unsigned int)id) < (int)path_size
                ? 0 : -1;
 }
 
@@ -257,8 +308,8 @@ static int index_book_with_layout(reader_book_slot_t *slot,
     long byte_offset = 0;
     int64_t next_io_yield = 4096;
     storage_io_lock(STORAGE_IO_BACKGROUND);
-    file = fopen(slot->content_path, "rb");
-    if (file == NULL || stat(slot->content_path, &info) != 0) {
+    file = fopen(slot_source(slot), "rb");
+    if (file == NULL || stat(slot_source(slot), &info) != 0) {
         if (file != NULL) fclose(file);
         storage_io_unlock();
         return -1;
@@ -311,7 +362,7 @@ static int index_book_with_layout(reader_book_slot_t *slot,
         }
     }
     while (page < page_limit) {
-        if (!report_progress && slot->cache_enabled && page == checkpoint_page) {
+        if (slot->cache_enabled && page == checkpoint_page) {
             reader_checkpoint_t cursor = {line_page, line_len, line_width, {0}};
             memcpy(cursor.line, line, sizeof(line));
             slot->page_count = page;
@@ -329,6 +380,7 @@ static int index_book_with_layout(reader_book_slot_t *slot,
         if (byte_offset >= next_io_yield) {
             storage_io_unlock();
             storage_io_lock(STORAGE_IO_BACKGROUND);
+            if (reader_library_cancelled()) goto failed;
             next_io_yield = (int64_t)byte_offset + 4096;
         }
         if (byte_offset >= next_progress_offset && next_progress_percent < 100) {
@@ -427,7 +479,10 @@ static int index_book_with_layout(reader_book_slot_t *slot,
     slot->info.chapter_title = slot->chapters[0].title;
     slot->layout_valid = page > 0;
     slot->layout_complete = byte_offset >= info.st_size;
-    if (slot->layout_complete && page) (void)reader_index_save(slot, active_layout, NULL);
+    if (slot->layout_complete && page && reader_index_save(slot,active_layout,NULL) && rebuilding) {
+        storage_io_unlock();
+        return -1;
+    }
     storage_io_unlock();
     if (report_progress) report_index_progress(slot, 100);
     else atomic_store_explicit(&background_progress, 100, memory_order_relaxed);
@@ -448,38 +503,86 @@ static int index_book_initial(reader_book_slot_t *slot) {
 
 static void clear_slot(reader_book_slot_t *slot) {
     free_index(slot);
+    reader_large_free(slot->path);
     memset(slot, 0, sizeof(*slot));
 }
 
 typedef enum { LOAD_FULL, LOAD_PREVIEW, LOAD_METADATA } load_mode_t;
 
-static int load_slot_mode(int book_index, const char *path, load_mode_t mode) {
+static char *copy_path(const char *p) {
+    size_t n=strlen(p)+1;
+    if (n>READER_BOOK_PATH_MAX) return NULL;
+    char *s=reader_large_malloc(n);
+    if (s) memcpy(s,p,n);
+    return s;
+}
+
+static int64_t stamp(const struct stat *s) {
+#ifdef __APPLE__
+    return (int64_t)s->st_mtime*1000000000+s->st_mtimespec.tv_nsec;
+#elif defined(__linux__) && defined(__USE_XOPEN2K8)
+    return (int64_t)s->st_mtime*1000000000+s->st_mtim.tv_nsec;
+#else
+    return s->st_mtime;
+#endif
+}
+
+static uint32_t *seen;
+static unsigned mask;
+static int duplicate(uint32_t id,int index) {
+    if (seen && id) {
+        unsigned pos=(id*2654435761u)&mask;
+        while (seen[pos] && seen[pos]!=id) pos=(pos+1)&mask;
+        if (seen[pos]) return 1;
+        seen[pos]=id;
+        return 0;
+    }
+    for (int i=0;i<index && i<library_size;i++) if (slots[i].id==id) return 1;
+    return 0;
+}
+
+static int load_known(int book_index,const char *path,load_mode_t mode,uint64_t known);
+static int load_slot_mode(int i,const char *path,load_mode_t mode) {
+    return load_known(i,path,mode,0);
+}
+
+static int load_known(int book_index, const char *path, load_mode_t mode,uint64_t known) {
     reader_book_slot_t *slot;
     struct stat info;
     if (book_index < 0 || book_index == INT_MAX || ensure_slots(book_index + 1) != 0 || path == NULL ||
         !reader_path_has_book_extension(path) || stat(path, &info) != 0 || !S_ISREG(info.st_mode)) return -1;
     slot = &slots[book_index];
+    char *saved=copy_path(path);
+    if (!saved) return -1;
     clear_slot(slot);
-    if (snprintf(slot->path, sizeof(slot->path), "%s", path) >= (int)sizeof(slot->path)) return -1;
+    path=slot->path=saved;
+    slot->bytes=info.st_size;
+    slot->change_stamp=stamp(&info);
     slot->legacy_id = reader_path_identity(slot->path, (long)info.st_size);
     slot->modified = info.st_mtime;
     slot->cache_enabled = cache_enabled;
-    slot->fingerprint = reader_file_fingerprint(path, slot->legacy_id, cache_enabled);
-    if (!slot->fingerprint) return -1;
+    slot->fingerprint = known ? known : reader_file_fingerprint(path, slot->legacy_id, cache_enabled);
+    if (!slot->fingerprint) { clear_slot(slot); return -1; }
     uint32_t id = (uint32_t)(slot->fingerprint ^ (slot->fingerprint >> 32));
     /* Identical copies in the same directory must remain independently selectable. */
-    for (int i = 0; i < book_index && i < library_size; i++) {
-        if (slots[i].id == id) {
-            id ^= slot->legacy_id;
-            break;
-        }
-    }
+    if (seen && mode==LOAD_PREVIEW) {
+        for (int i=0;i<book_index;i++) if (slots[i].id==id) { id^=slot->legacy_id; break; }
+    } else if (duplicate(id,book_index)) id ^= slot->legacy_id;
     slot->id = id ? id : 1;
     reader_path_copy_title(slot->title, sizeof(slot->title), path);
     snprintf(slot->author, sizeof(slot->author), "SD 卡文件");
     if (info.st_size >= 1024 * 1024) snprintf(slot->size_label, sizeof(slot->size_label), "%.1f MB", (double)info.st_size / (1024.0 * 1024.0));
     else snprintf(slot->size_label, sizeof(slot->size_label), "%u KB", (unsigned int)((info.st_size + 1023) / 1024));
     if (mode == LOAD_METADATA) {
+        if (reader_path_has_epub_extension(path) &&
+            (epub_content_path(slot->id,slot->content_path,sizeof(slot->content_path)) ||
+             !reader_index_epub_info(slot))) {
+            epub_metadata_t metadata={0};
+            epub_read_metadata(path,&metadata);
+            if (*metadata.title) snprintf(slot->title,sizeof(slot->title),"%s",metadata.title);
+            if (*metadata.author) snprintf(slot->author,sizeof(slot->author),"%s",metadata.author);
+        }
+        slot->content_path[0]=0;
         snprintf(slot->file_type, sizeof(slot->file_type), "%s",
                  reader_path_has_epub_extension(path) ? "EPUB" : "TXT");
         fix_slot_info_pointers(slot);
@@ -499,7 +602,11 @@ static int load_slot_mode(int book_index, const char *path, load_mode_t mode) {
         if (metadata.author[0] != '\0') snprintf(slot->author, sizeof(slot->author), "%s", metadata.author);
         snprintf(slot->file_type, sizeof(slot->file_type), "EPUB");
     } else {
-        snprintf(slot->content_path, sizeof(slot->content_path), "%s", path);
+        if (codec_prepare(path,slot->id,content_root(0),slot->content_path,sizeof(slot->content_path))) {
+            clear_slot(slot);
+            return -1;
+        }
+        if (!slot->content_path[0]) strcpy(slot->content_path,"-");
         snprintf(slot->file_type, sizeof(slot->file_type), "TXT");
     }
     slot->info.title = slot->title;
@@ -544,6 +651,9 @@ static int clear_library(void) {
         page_text_stream_book_id = 0;
     }
     memset(page_cache, 0, sizeof(page_cache));
+    reader_large_free(lookup);
+    lookup=NULL;
+    lookup_size=0;
     for (int i = 0; i < slot_capacity; i++) clear_slot(&slots[i]);
     loaded_count = 0;
     cache_enabled = complete_scan = 0;
@@ -552,38 +662,95 @@ static int clear_library(void) {
     return 0;
 }
 
-typedef char book_path_t[READER_BOOK_PATH_MAX];
+typedef struct { char *path; uint64_t fingerprint; } book_path_t;
+typedef struct { book_path_t *items; int count,capacity; } scan_t;
+static atomic_int invalidate_scan, cancel_requested;
+void reader_library_changed(void) { invalidate_scan=1; }
+int reader_library_rebuilding(void) { return rebuilding; }
+void reader_library_cancel(void) {
+#ifdef ESP_PLATFORM
+    if (!rebuilding) return;
+#endif
+    cancel_requested=1;
+}
+void reader_library_reset_cancel(void) { cancel_requested=0; }
+int reader_library_cancelled(void) { return cancel_requested; }
 
-static int compare_paths(const void *a, const void *b) {
-    return strcmp(a, b);
+static int compare_paths(const void *a,const void *b) {
+    return strcmp(((const book_path_t *)a)->path,((const book_path_t *)b)->path);
 }
 
-static int collect_book_paths(const char *directory, book_path_t **out) {
-    DIR *dir;
+static int collect(scan_t *scan,char path[READER_BOOK_PATH_MAX],int depth,int count_only) {
+    DIR *dir=opendir(path);
+    if (!dir) return -1;
+    size_t prefix=strlen(path);
     struct dirent *entry;
-    int count = 0, capacity = 0;
-    if (!directory || !(dir = opendir(directory))) return -1;
-    while ((entry = readdir(dir)) != NULL) {
-        char path[READER_BOOK_PATH_MAX];
-        if (!reader_path_has_book_extension(entry->d_name) ||
-            snprintf(path, sizeof(path), "%s/%s", directory, entry->d_name) >= (int)sizeof(path)) continue;
-        if (out) {
-            if (count == capacity) {
-                void *next = grow_table(*out, &capacity, count + 1, sizeof(book_path_t));
-                if (!next) { closedir(dir); return -1; }
-                *out = next;
-            }
-            strcpy((*out)[count], path);
+    int rc=0;
+    while ((entry=readdir(dir))) {
+        const char *name=entry->d_name;
+        if (*name=='.') continue;
+        size_t len=strlen(name);
+        if (prefix+len+2>READER_BOOK_PATH_MAX) { rc=-1; break; }
+        path[prefix]='/';
+        memcpy(path+prefix+1,name,len+1);
+#ifdef ESP_PLATFORM
+        int folder=entry->d_type==DT_DIR;
+#else
+        struct stat st;
+        if (entry->d_type==DT_LNK) continue;
+        int folder=entry->d_type==DT_DIR ||
+            (entry->d_type==DT_UNKNOWN && !stat(path,&st) && S_ISDIR(st.st_mode));
+#endif
+        if (folder) {
+            if (depth>=8 || collect(scan,path,depth+1,count_only)) { rc=-1; break; }
+            continue;
         }
-        count++;
+        if (!reader_path_has_book_extension(name)) continue;
+        if (count_only) { scan->count++; continue; }
+        if (scan->count==scan->capacity) {
+            void *next=grow_table(scan->items,&scan->capacity,scan->count+1,sizeof(book_path_t));
+            if (!next) { rc=-1; break; }
+            scan->items=next;
+        }
+        book_path_t *item=&scan->items[scan->count++];
+        item->path=copy_path(path);
+        item->fingerprint=0;
+        if (!item->path) { rc=-1; break; }
     }
+    path[prefix]=0;
     closedir(dir);
-    if (out && count > 1) qsort(*out, count, sizeof(book_path_t), compare_paths);
-    return count;
+    return rc;
+}
+
+static int collect_book_paths(const char *directory,book_path_t **out) {
+    if (!directory || strlen(directory)>=READER_BOOK_PATH_MAX) return -1;
+    char path[READER_BOOK_PATH_MAX];
+    strcpy(path,directory);
+    scan_t scan={0};
+    if (collect(&scan,path,0,!out)) {
+        if (out) for (int i=0;i<scan.count;i++) free(scan.items[i].path);
+        free(scan.items);
+        return -1;
+    }
+    if (!out) return scan.count;
+    *out=scan.items;
+    if (scan.count>1) qsort(scan.items,scan.count,sizeof(book_path_t),compare_paths);
+    /* Merge the sorted old and new manifests. Never reuse a fingerprint after
+     * a web replacement, including same-size writes inside one FAT clock tick. */
+    int old=0,refresh=atomic_exchange(&invalidate_scan,0);
+    for (int i=0;!refresh && i<scan.count;i++) {
+        book_path_t *p=scan.items+i;
+        while (old<library_size && (!slots[old].path || strcmp(slots[old].path,p->path)<0)) old++;
+        if (old>=library_size || strcmp(slots[old].path,p->path)) continue;
+        struct stat st;
+        if (!stat(p->path,&st) && st.st_size==slots[old].bytes && stamp(&st)==slots[old].change_stamp)
+            p->fingerprint=slots[old].fingerprint;
+    }
+    return scan.count;
 }
 
 int reader_library_count_directory(const char *directory) {
-    return collect_book_paths(directory, NULL);
+    return collect_book_paths(directory,NULL);
 }
 
 int reader_library_book_count(void) {
@@ -649,6 +816,8 @@ int reader_library_page_count(int book_index) {
 const char *reader_library_source_text(int book_index) { return reader_library_book_path(book_index); }
 
 int reader_library_load_book_file(int book_index, const char *path) {
+    lookup_size=0;
+    root_length=0;
     int result = load_slot(book_index, path);
     update_count();
     library_size = loaded_count;
@@ -689,23 +858,42 @@ int reader_library_load_directory(const char *directory) {
     book_path_t *paths = NULL;
     int count = collect_book_paths(directory, &paths);
     int loaded = 0;
-    if (count < 0 || ensure_slots(count) != 0 || clear_library() != 0) {
+    if (count < 0 || ensure_slots(count+2) != 0 || clear_library() != 0) {
+        for (int i=0;i<count;i++) free(paths[i].path);
         reader_large_free(paths);
         return -1;
     }
+    root_length=strlen(directory)+1;
     cache_enabled = cache_is_enabled_for(directory);
+    unsigned buckets=16;
+    while (buckets<(unsigned)count*2) buckets*=2;
+    mask=buckets-1;
+    seen=reader_large_calloc(buckets,sizeof(*seen));
     for (int i = 0; i < count; i++) {
         load_mode_t mode = loaded < APP_BOOK_COUNT ? LOAD_PREVIEW : LOAD_METADATA;
-        if (!load_slot_mode(loaded, paths[i], mode) ||
-            (mode == LOAD_PREVIEW && reader_path_has_epub_extension(paths[i]) &&
-             !load_slot_mode(loaded, paths[i], LOAD_METADATA))) {
+        if (!load_known(loaded, paths[i].path, mode,paths[i].fingerprint) ||
+            (mode == LOAD_PREVIEW &&
+             !load_known(loaded, paths[i].path, LOAD_METADATA,paths[i].fingerprint))) {
+            if (mode==LOAD_PREVIEW) (void)duplicate(slots[loaded].id,loaded);
             report_index_progress(&slots[loaded], 100);
             loaded++;
             library_size = loaded;
         }
     }
+    free(seen);
+    seen=NULL;
+    for (int i=0;i<count;i++) free(paths[i].path);
     library_size = loaded;
     loaded_count = loaded;
+    if (loaded) lookup=reader_large_malloc(2*(size_t)loaded*sizeof(*lookup));
+    if (lookup) {
+        for (int i=0;i<loaded;i++) {
+            lookup[2*i]=(id_row_t){slots[i].id,i};
+            lookup[2*i+1]=(id_row_t){slots[i].legacy_id,i};
+        }
+        qsort(lookup,2*loaded,sizeof(*lookup),compare_lookup);
+        lookup_size=2*loaded;
+    }
     extraction_error = 0;
     shelf_reload();
     complete_scan = cache_enabled && loaded == count;
@@ -893,7 +1081,7 @@ static reader_page_cache_entry_t *load_page_cache_entry(int book_index,
     }
     if (page_text_stream == NULL || page_text_stream_book_id != slot->id) {
         if (page_text_stream != NULL) fclose(page_text_stream);
-        page_text_stream = fopen(slot->content_path, "rb");
+        page_text_stream = fopen(slot_source(slot), "rb");
         page_text_stream_book_id = page_text_stream != NULL ? slot->id : 0;
     }
     length = slot->page_offsets[page_index + 1] - slot->page_offsets[page_index];
@@ -908,12 +1096,6 @@ static reader_page_cache_entry_t *load_page_cache_entry(int book_index,
     entry = &page_cache[replacement];
     read = fread(entry->text, 1, (size_t)length, page_text_stream);
     while (read > 0 && entry->text[read - 1] == '\f') read--;
-    if (reader_path_has_epub_extension(slot->path)) {
-        size_t visible = 0;
-        for (size_t i = 0; i < read; i++)
-            if (!epub_heading_depth((unsigned char)entry->text[i])) entry->text[visible++] = entry->text[i];
-        read = visible;
-    }
     entry->text[read] = '\0';
     entry->book_id = slot->id;
     entry->page_index = page_index;
@@ -921,14 +1103,19 @@ static reader_page_cache_entry_t *load_page_cache_entry(int book_index,
     return entry;
 }
 
-const char *reader_library_page_text(int book_index, int page_index) {
+static const char *page_content(int book_index,int page_index,int raw) {
     reader_page_cache_entry_t *entry;
     storage_io_lock(STORAGE_IO_FOREGROUND);
     entry = load_page_cache_entry(book_index, page_index);
     if (entry == NULL) {
         page_text[0] = '\0';
     } else {
-        snprintf(page_text, sizeof(page_text), "%s", entry->text);
+        if (!raw && reader_path_has_epub_extension(slots[book_index].path)) {
+            size_t visible=0;
+            for (size_t i=0;entry->text[i];i++)
+                if (!epub_heading_depth((unsigned char)entry->text[i])) page_text[visible++]=entry->text[i];
+            page_text[visible]=0;
+        } else snprintf(page_text,sizeof(page_text),"%s",entry->text);
         /*
          * Cache the next already-indexed page while this foreground request
          * owns the SD bus. Otherwise the background full-book paginator can
@@ -940,6 +1127,9 @@ const char *reader_library_page_text(int book_index, int page_index) {
     storage_io_unlock();
     return page_text;
 }
+
+const char *reader_library_page_text(int book,int page) { return page_content(book,page,0); }
+const char *reader_library_raw_page(int book,int page) { return page_content(book,page,1); }
 
 void reader_library_prefetch_adjacent_pages(int book_index, int page_index) {
     const int adjacent[] = {page_index - 1, page_index + 1};
@@ -967,7 +1157,7 @@ int reader_library_chapter_count(int book_index) {
 }
 
 const char *reader_library_text_path(int book) {
-    return book >= 0 && book < loaded_count ? slots[book].content_path : NULL;
+    return book >= 0 && book < loaded_count ? slot_source(&slots[book]) : NULL;
 }
 
 uint32_t reader_library_text_length(int book) {
@@ -979,8 +1169,8 @@ int reader_library_cleanup(void) {
     return complete_scan ? reader_index_cleanup(slots,loaded_count) : -1;
 }
 
-/* A full refresh discards derived indexes only. The scanner rebuilds previews
- * and loads the rest lazily, keeping the same memory budget as a cold boot. */
+/* Keep the previous entry alive until its replacement is usable. Release each
+ * completed layout before moving on so memory does not scale with total pages. */
 int reader_library_rebuild(int book) {
     if (!cache_enabled || book < -1 || book >= library_size) return -1;
     storage_io_lock(STORAGE_IO_FOREGROUND);
@@ -991,16 +1181,25 @@ int reader_library_rebuild(int book) {
         page_text_stream_book_id = 0;
     }
     invalidate_page_cache();
+    rebuilding=1;
     for (int i = book < 0 ? 0 : book; i < (book < 0 ? library_size : book+1); i++) {
-        if (reader_index_discard(&slots[i])) rc = -1;
+        if (reader_library_cancelled() || reader_index_discard(&slots[i])) { rc=-1; break; }
+        reader_book_slot_t previous=slots[i];
+        memset(&slots[i],0,sizeof(slots[i]));
+        storage_io_unlock();
+        rc=load_known(i,previous.path,LOAD_FULL,previous.fingerprint);
+        storage_io_lock(STORAGE_IO_BACKGROUND);
+        if (rc) {
+            clear_slot(&slots[i]);
+            slots[i]=previous;
+            fix_slot_info_pointers(&slots[i]);
+            break;
+        }
+        clear_slot(&previous);
+        if (i>=APP_BOOK_COUNT || slots[i].page_count>2048 || slots[i].chapter_count>128)
+            free_index(&slots[i]);
     }
-    if (!rc && book >= 0) {
-        char path[READER_BOOK_PATH_MAX];
-        strcpy(path,slots[book].path);
-        rc = load_slot(book,path);
-        if (rc && !slots[book].loaded) (void)load_slot_mode(book,path,LOAD_METADATA);
-        if (!rc && book >= APP_BOOK_COUNT) free_index(&slots[book]);
-    }
+    rebuilding=0;
     storage_io_unlock();
     return rc;
 }

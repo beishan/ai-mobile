@@ -13,8 +13,9 @@ typedef struct {
 
 typedef struct {
     reader_book_t info;
-    char path[READER_BOOK_PATH_MAX];
-    char content_path[READER_BOOK_PATH_MAX];
+    char *path;
+    char content_path[96]; /* Derived cache, or "-" for the original TXT. */
+    int64_t change_stamp, bytes;
     char title[READER_META_TEXT_MAX];
     char author[64];
     char size_label[24];
@@ -34,6 +35,10 @@ typedef struct {
     int layout_valid;
     int layout_complete;
 } reader_book_slot_t;
+
+static inline const char *slot_source(const reader_book_slot_t *s) {
+    return s->content_path[0]=='-' && !s->content_path[1] ? s->path : s->content_path;
+}
 
 typedef struct {
     int font_size;

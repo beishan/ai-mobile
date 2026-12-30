@@ -1,8 +1,14 @@
+#include <string.h>
+#include "app/text_codec.h"
+#include "ui/reader_image.h"
+#include "app/reading_stats.h"
+#include "app/notes.h"
 #include "ui/page_internal.h"
 #include "app/reader_library.h"
 #include "app/file_browser.h"
 #include "app/shelf.h"
 #include <time.h>
+#include <string.h>
 
 #include <stdio.h>
 
@@ -202,22 +208,53 @@ static void draw_bookshelf_cover_art(gfx_framebuffer_t *fb, const bookshelf_disp
 static const char *filters[] = {"全部", "最近阅读", "收藏", "未读", "在读", "已读", "TXT", "EPUB"};
 static const char *sorts[] = {"文件名正序", "文件名倒序", "最近阅读", "导入时间", "阅读进度"};
 
+static void details(gfx_framebuffer_t *fb,const app_state_t *app) {
+    int book=shelf_book(app->bookshelf_selection);
+    const reader_book_t *b=reader_library_book(book);
+    if (!b) return;
+    char line[112];
+    book_activity_t activity=reading_stats_book(reader_library_book_id(book));
+    font_draw_text_builtin(24,fb,34,64,"书籍详情",GFX_BLACK);
+    font_draw_text_box_spaced_auto(22,fb,34,134,412,90,b->title,28,GFX_BLACK);
+    font_draw_ellipsis(font_get_face(FONT_SIZE_18),fb,34,236,412,b->author,GFX_BLACK);
+    snprintf(line,sizeof(line),"%s   %s     %d%%",b->file_type,b->size_label,shelf_percent(book));
+    font_draw_text_builtin(20,fb,34,310,line,GFX_BLACK);
+    const char *folder=shelf_folder(book);
+    font_draw_ellipsis(font_get_face(FONT_SIZE_18),fb,34,374,410,*folder?folder:"全部",GFX_BLACK);
+    if (reader_library_book_layout_complete(book))
+        snprintf(line,sizeof(line),"%d 章   %d 页",reader_library_chapter_count(book),reader_library_page_count(book));
+    else snprintf(line,sizeof(line),"打开后完成分页");
+    font_draw_text_builtin(18,fb,34,438,line,GFX_BLACK);
+    snprintf(line,sizeof(line),"累计 %u 分钟   笔记 %d",(unsigned)activity.seconds/60,
+             notes_get(reader_library_book_id(book),0,NULL));
+    font_draw_text_builtin(18,fb,34,504,line,GFX_BLACK);
+    if (!strcmp(b->file_type,"TXT")) {
+        const char *modes[]={"自动","UTF-8","GB18030","UTF-16 LE","UTF-16 BE"};
+        snprintf(line,sizeof(line),"TXT   %s    Web 切换编码",modes[codec_mode(reader_library_book_id(book))]);
+        font_draw_text_builtin(16,fb,34,563,line,GFX_BLACK);
+    }
+    font_draw_text_builtin(18,fb,34,700,"HOME 继续阅读    BACK 返回",GFX_BLACK);
+}
+
 static void shelf_menu(gfx_framebuffer_t *fb, const app_state_t *app) {
     int book = shelf_book(app->bookshelf_selection);
-    const char *rows[] = {"收藏", "排序", "筛选", "开机续读"};
+    char folder[48];
+    ui_copy_short_text(folder,sizeof(folder),*app->shelf_folder?app->shelf_folder:"全部",30);
+    const char *rows[] = {"收藏", "排序", "筛选", "开机续读","书籍详情","分类目录","阅读状态"};
     const char *values[] = {book < 0 ? "--" : shelf_favorite(book) ? "已收藏" : "未收藏",
-        sorts[app->shelf_sort], filters[app->shelf_filter], shelf_auto_resume() ? "开" : "关"};
-    gfx_fill_rect(fb, 46, 242, 388, 308, GFX_WHITE);
-    gfx_draw_rounded_rect_thick(fb, 46, 242, 388, 308, 10, 2, GFX_BLACK);
-    for (int i = 0; i < 4; i++) {
-        int y = 268 + i * 54;
+        sorts[app->shelf_sort], filters[app->shelf_filter], shelf_auto_resume() ? "开" : "关",
+        "HOME",folder,book<0?"--":shelf_percent(book)==100?"已读":shelf_started(book)?"在读":"未读"};
+    gfx_fill_rect(fb, 46, 152, 388, 482, GFX_WHITE);
+    gfx_draw_rounded_rect_thick(fb, 46, 152, 388, 482, 10, 2, GFX_BLACK);
+    for (int i = 0; i < 7; i++) {
+        int y = 184 + i * 54;
         int active = i == app->shelf_menu_row;
         if (active) gfx_fill_rect(fb, 60, y - 8, 360, 41, GFX_BLACK);
         font_draw_text_builtin(20, fb, 76, y, rows[i], active ? GFX_WHITE : GFX_BLACK);
         font_draw_text_aligned_builtin(18, fb, 185, y, 218, values[i], FONT_ALIGN_RIGHT,
                                        active ? GFX_WHITE : GFX_BLACK);
     }
-    font_draw_text_aligned_builtin(14, fb, 60, 500, 360, "HOME 切换    BACK 返回", FONT_ALIGN_CENTER, GFX_BLACK);
+    font_draw_text_aligned_builtin(14, fb, 60, 590, 360, "HOME 切换    BACK 返回", FONT_ALIGN_CENTER, GFX_BLACK);
 }
 
 void ui_page_bookshelf(gfx_framebuffer_t *fb, const app_state_t *app, const font_t *font) {
@@ -235,6 +272,7 @@ void ui_page_bookshelf(gfx_framebuffer_t *fb, const app_state_t *app, const font
 
     ui_draw_status_bar(fb, app, font);
 
+    if (app->book_details && display_count) { details(fb,app); return; }
     if (app->bookshelf_layout == 0) {
     for (int i = first; i < end; i++) {
         int col = i % 3;
@@ -254,7 +292,8 @@ void ui_page_bookshelf(gfx_framebuffer_t *fb, const app_state_t *app, const font
         } else {
             gfx_draw_rounded_rect(fb, cover_x, cover_y, cover_w, cover_h, 7, GFX_BLACK);
         }
-        draw_bookshelf_cover_art(fb, &book, cover_x, cover_y, cover_w, cover_h, i);
+        if (!reader_thumbnail(fb,shelf_book(i),cover_x+6,cover_y+(cover_h-144)/2))
+            draw_bookshelf_cover_art(fb, &book, cover_x, cover_y, cover_w, cover_h, i);
         if (shelf_favorite(shelf_book(i))) font_draw_text_builtin(20, fb, cover_x + 9, cover_y + 7, "*", GFX_BLACK);
         if (app->shelf_filter == SHELF_RECENT || app->shelf_sort == SORT_RECENT) {
             time_t last = (time_t)shelf_last_time(shelf_book(i));
@@ -314,7 +353,7 @@ void ui_page_bookshelf(gfx_framebuffer_t *fb, const app_state_t *app, const font
                                            "正在加载书库", FONT_ALIGN_CENTER, GFX_BLACK);
             font_draw_text_aligned_builtin(14, fb, 24, 400, 432,
                                            "书籍加载完成后将自动显示", FONT_ALIGN_CENTER, GFX_BLACK);
-        } else if (app->shelf_filter) {
+        } else if (app->shelf_filter || *app->shelf_folder) {
             font_draw_text_aligned_builtin(20, fb, 24, 360, 432, "暂无书籍，按电源键切换筛选",
                                            FONT_ALIGN_CENTER, GFX_BLACK);
         } else {

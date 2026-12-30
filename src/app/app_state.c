@@ -291,9 +291,13 @@ static void handle_bookshelf(app_state_t *app, app_button_t button) {
     app->reader_open_error = 0;
     if (app->shelf_menu_open) {
         if (button == APP_BUTTON_UP || button == APP_BUTTON_DOWN)
-            app->shelf_menu_row = wrap_index(app->shelf_menu_row + (button == APP_BUTTON_UP ? -1 : 1), 4);
-        else if (button == APP_BUTTON_HOME)
-            app->reader_open_error = shelf_change(app) < 0;
+            app->shelf_menu_row = wrap_index(app->shelf_menu_row + (button == APP_BUTTON_UP ? -1 : 1), 7);
+        else if (button == APP_BUTTON_HOME) {
+            if (app->shelf_menu_row==4 && book_count) {
+                app->book_details=1;
+                app->shelf_menu_open=0;
+            } else app->reader_open_error = shelf_change(app) < 0;
+        }
         else if (button == APP_BUTTON_POWER) app->shelf_menu_open = 0;
         return;
     }
@@ -878,6 +882,10 @@ int app_idle_seconds(const app_state_t *a) {
 }
 
 static void storage_button(app_state_t *a, app_button_t b) {
+    if (a->reader_library_loading && b==APP_BUTTON_POWER) {
+        reader_library_cancel();
+        return;
+    }
     a->storage_status = 0;
     if (a->reader_library_loading || a->reader_background_pagination_active || a->reindex_requested
 #ifdef ESP_PLATFORM
@@ -901,6 +909,13 @@ static void storage_button(app_state_t *a, app_button_t b) {
         return;
     }
     a->storage_revision++;
+#ifdef ESP_PLATFORM
+    if (a->storage_row>=2) {
+        if (a->storage_row==2 && !count) { a->storage_status=-1; return; }
+        a->reindex_requested=a->storage_row==2?a->storage_book+2:1;
+        return;
+    }
+#endif
     int rc = a->storage_row == 1 ? reader_library_cleanup() :
         reader_library_rebuild(a->storage_row == 2 ? a->storage_book : -1);
     if (!rc && a->storage_row == 3) {
@@ -915,6 +930,14 @@ static void storage_button(app_state_t *a, app_button_t b) {
 }
 
 static void dispatch_button(app_state_t *app, app_button_t button) {
+    if (app->page==APP_PAGE_BOOKSHELF && app->book_details) {
+        if (button==APP_BUTTON_BACK || button==APP_BUTTON_POWER) app->book_details=0;
+        if (button==APP_BUTTON_HOME && !app->reader_library_loading) {
+            app->book_details=0;
+            handle_bookshelf(app,button);
+        }
+        return;
+    }
     if (app->page == APP_PAGE_ABOUT) {
         if (button == APP_BUTTON_BACK) app->page = APP_PAGE_SETTINGS;
         else if (app->storage_view) storage_button(app,button);

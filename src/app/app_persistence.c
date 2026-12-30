@@ -195,43 +195,29 @@ int app_persistence_apply_progress(app_state_t *app, const app_persisted_state_t
     }
     app->current_book = 0;
     app->recent_book = -1;
-    if (snapshot->current_book >= 0 && snapshot->current_book < APP_BOOK_COUNT) {
-        uint32_t wanted = snapshot->book_ids[snapshot->current_book];
-        for (int i = 0; i < reader_library_book_count(); i++) {
-            if ((matches_id(i, wanted)) ||
-                (wanted == 0 && i == snapshot->current_book)) app->current_book = i;
-        }
-    }
-    if (snapshot->recent_book >= 0 && snapshot->recent_book < APP_BOOK_COUNT) {
-        uint32_t wanted = snapshot->book_ids[snapshot->recent_book];
-        for (int i = 0; i < reader_library_book_count(); i++) {
-            if ((matches_id(i, wanted)) ||
-                (wanted == 0 && i == snapshot->recent_book)) app->recent_book = i;
-        }
-    }
-    /* An inserted book can push a legacy slot onto a later shelf screen. */
-    for (int i = APP_BOOK_COUNT; i < reader_library_book_count(); i++) {
-        uint32_t id = reader_library_book_id(i);
-        if (!id || id == snapshot->reading.id) continue;
-        for (int j = 0; j < APP_BOOK_COUNT; j++) {
-            if (matches_id(i, snapshot->book_ids[j])) {
-                reading_import_legacy(id, snapshot->book_current_pages[j],
-                                      snapshot->book_bookmark_pages[j]);
-                break;
-            }
-        }
+    int saved_books[APP_BOOK_COUNT];
+    for (int j=0;j<APP_BOOK_COUNT;j++) {
+        uint32_t id=snapshot->book_ids[j];
+        int i=id?reader_library_find_id(id):(j<reader_library_book_count()?j:-1);
+        saved_books[j]=i;
+        if (i<0) continue;
+        if (snapshot->current_book==j) app->current_book=i;
+        if (snapshot->recent_book==j) app->recent_book=i;
+        /* Insertion can push one of the legacy slots onto a later screen. */
+        if (i<APP_BOOK_COUNT || reader_library_book_id(i)==snapshot->reading.id) continue;
+        int duplicate=0;
+        for (int k=0;k<j;k++) if (saved_books[k]==i) duplicate=1;
+        if (!duplicate) reading_import_legacy(reader_library_book_id(i),snapshot->book_current_pages[j],
+                                              snapshot->book_bookmark_pages[j]);
     }
     app->reader_page = app->current_book < APP_BOOK_COUNT
         ? app->book_current_pages[app->current_book] : 0;
-    if (snapshot->reading.id) {
-        for (int i = 0; i < reader_library_book_count(); i++) {
-            if (!matches_id(i, snapshot->reading.id)) continue;
-            app->current_book = app->recent_book = i;
-            app->reading = snapshot->reading;
-            app->reading.id = reader_library_book_id(i);
-            reading_resume(app);
-            break;
-        }
+    int active=reader_library_find_id(snapshot->reading.id);
+    if (active>=0) {
+        app->current_book=app->recent_book=active;
+        app->reading=snapshot->reading;
+        app->reading.id=reader_library_book_id(active);
+        reading_resume(app);
     }
     app->bookshelf_selection = app->current_book;
     shelf_restore_active(app);

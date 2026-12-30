@@ -67,6 +67,8 @@ typedef struct {
     int home_selection;
     int bookshelf_selection;
     int bookshelf_layout;
+    int book_details;
+    char shelf_folder[256];
     int shelf_filter, shelf_sort, shelf_menu_open, shelf_menu_row;
     unsigned int shelf_revision;
     int reader_from_files;
